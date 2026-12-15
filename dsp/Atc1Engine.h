@@ -193,6 +193,7 @@ public:
     uint64_t heldNotesMaskLo() const noexcept { return heldMaskLo_; }
     uint64_t heldNotesMaskHi() const noexcept { return heldMaskHi_; }
     const std::array<float, kScopeSize>& scopeBuffer() const noexcept { return scope_; }
+    size_t scopeWriteIndex() const noexcept { return scopeWriteIdx_; }
 
 private:
     struct HeldNote {

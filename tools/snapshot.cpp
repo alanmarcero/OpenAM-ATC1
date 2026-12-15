@@ -1,0 +1,945 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (C) 2026 Alan Marcero (OpenAM-ATC1) */
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <juce_audio_processors/juce_audio_processors.h>
+
+#include "../src/PluginProcessor.h"
+#include "../src/PluginEditor.h"
+#include "../src/suite/WindowSize.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace {
+
+int gFails = 0;
+
+void check(bool cond, const char* msg) {
+    if (!cond) {
+        std::printf("FAIL: %s\n", msg);
+        ++gFails;
+    }
+}
+
+void checkFmt(bool cond, const juce::String& msg) {
+    if (!cond) {
+        std::printf("FAIL: %s\n", msg.toRawUTF8());
+        ++gFails;
+    }
+}
+
+// Restores ~/Library/.../OpenAM-ATC1/window.txt cleanly on exit so headless tests never dirty user prefs.
+struct WindowTxtGuard {
+    juce::File file;
+    bool existed = false;
+    juce::MemoryBlock backup;
+
+    WindowTxtGuard() : file(winsize::file("OpenAM-ATC1")) {
+        if (file.existsAsFile()) {
+            existed = true;
+            file.loadFileAsData(backup);
+        }
+    }
+
+    ~WindowTxtGuard() {
+        if (existed) {
+            file.getParentDirectory().createDirectory();
+            file.replaceWithData(backup.getData(), backup.getSize());
+            return;
+        }
+        file.deleteFile();
+    }
+};
+
+// Strict 1:1 JUCE host automation gesture recorder attached to every APVTS parameter.
+struct GestureRecorder final : juce::AudioProcessorParameter::Listener {
+    std::vector<juce::AudioProcessorParameter*> params;
+    std::vector<bool> inGesture;
+    int beginCount = 0;
+    int endCount = 0;
+    int nestedBegins = 0;
+    int unmatchedEnds = 0;
+    int writesOutsideGesture = 0;
+    bool trackOutsideWrites = false;
+
+    explicit GestureRecorder(OpenAMAtc1Processor& proc) {
+        for (auto* p : proc.getParameters()) {
+            params.push_back(p);
+            inGesture.push_back(false);
+            p->addListener(this);
+        }
+    }
+
+    ~GestureRecorder() override {
+        for (auto* p : params) {
+            p->removeListener(this);
+        }
+    }
+
+    void reset() {
+        beginCount = 0;
+        endCount = 0;
+        nestedBegins = 0;
+        unmatchedEnds = 0;
+        writesOutsideGesture = 0;
+        std::fill(inGesture.begin(), inGesture.end(), false);
+    }
+
+    void parameterValueChanged(int idx, float) override {
+        if (!trackOutsideWrites) return;
+        if (idx >= 0 && idx < static_cast<int>(inGesture.size()) && !inGesture[static_cast<size_t>(idx)]) {
+            ++writesOutsideGesture;
+        }
+    }
+
+    void parameterGestureChanged(int idx, bool starting) override {
+        if (idx < 0 || idx >= static_cast<int>(inGesture.size())) return;
+        const size_t i = static_cast<size_t>(idx);
+        if (starting) {
+            if (inGesture[i]) ++nestedBegins;
+            inGesture[i] = true;
+            ++beginCount;
+            return;
+        }
+        if (!inGesture[i]) ++unmatchedEnds;
+        inGesture[i] = false;
+        ++endCount;
+    }
+
+    bool anyOpenGesture() const {
+        for (bool g : inGesture) {
+            if (g) return true;
+        }
+        return false;
+    }
+};
+
+juce::MouseEvent makeMouseEvent(juce::Component& comp, juce::Point<float> pos,
+                                juce::ModifierKeys mods, int clicks = 1,
+                                juce::Point<float> downPos = { -1.0f, -1.0f }) {
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
+    const auto dp = (downPos.x < 0.0f) ? pos : downPos;
+    const auto now = juce::Time::getCurrentTime();
+    return juce::MouseEvent(src, pos, mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                            &comp, &comp, now, dp, now, clicks, false);
+}
+
+// Pumps real processBlock audio and returns peak amplitude & estimated zero-crossing frequency.
+struct PumpStats {
+    float peak = 0.0f;
+    double rms = 0.0;
+    double zeroCrossHz = 0.0;
+    double hiFreqRatio = 0.0; // high-freq energy / total energy (brightness proxy)
+};
+
+PumpStats pumpAudio(OpenAMAtc1Processor& proc, int numBlocks, int blockSize = 256,
+                    const juce::MidiBuffer* firstBlockMidi = nullptr) {
+    juce::AudioBuffer<float> audio(2, blockSize);
+    std::vector<float> mono;
+    mono.reserve(static_cast<size_t>(numBlocks * blockSize));
+
+    for (int b = 0; b < numBlocks; ++b) {
+        audio.clear();
+        juce::MidiBuffer midi;
+        if (b == 0 && firstBlockMidi != nullptr) {
+            midi.addEvents(*firstBlockMidi, 0, blockSize, 0);
+        }
+        proc.processBlock(audio, midi);
+        const float* ch0 = audio.getReadPointer(0);
+        for (int i = 0; i < blockSize; ++i) {
+            mono.push_back(ch0[i]);
+        }
+    }
+
+    PumpStats st;
+    double sumSq = 0.0;
+    double diffSq = 0.0;
+    int crossings = 0;
+    const size_t start = mono.size() / 4;
+    for (size_t i = start; i < mono.size(); ++i) {
+        const float x = mono[i];
+        st.peak = std::max(st.peak, std::abs(x));
+        sumSq += double(x) * double(x);
+        if (i > start) {
+            const float d = x - mono[i - 1];
+            diffSq += double(d) * double(d);
+            if (mono[i - 1] <= 0.0f && x > 0.0f) ++crossings;
+        }
+    }
+    const size_t n = std::max<size_t>(1, mono.size() - start);
+    st.rms = std::sqrt(sumSq / double(n));
+    st.zeroCrossHz = double(crossings) / (double(n) / 48000.0);
+    st.hiFreqRatio = (sumSq > 1e-10) ? std::sqrt(diffSq / sumSq) : 0.0;
+    return st;
+}
+
+bool isBitSet(int note, uint64_t lo, uint64_t hi) {
+    if (note >= 0 && note < 64) return (lo & (uint64_t(1) << note)) != 0;
+    if (note >= 64 && note < 128) return (hi & (uint64_t(1) << (note - 64))) != 0;
+    return false;
+}
+
+juce::Image renderPanelImage(OpenAMAtc1Editor& ed, int widthPx, int heightPx, float physScale = 1.0f) {
+    ed.setBounds(0, 0, widthPx, heightPx);
+    ed.panel().setBounds(0, 0, widthPx, heightPx);
+    ed.panel().refreshSnapshot();
+
+    const int imgW = juce::roundToInt(static_cast<float>(widthPx) * physScale);
+    const int imgH = juce::roundToInt(static_cast<float>(heightPx) * physScale);
+    juce::Image img(juce::Image::ARGB, imgW, imgH, true);
+    juce::Graphics g(img);
+    g.addTransform(juce::AffineTransform::scale(physScale));
+    ed.panel().paintEntireComponent(g, false);
+    return img;
+}
+
+bool savePng(const juce::Image& img, const juce::File& file) {
+    file.getParentDirectory().createDirectory();
+    file.deleteFile();
+    juce::FileOutputStream fos(file);
+    if (!fos.openedOk()) return false;
+    fos.setPosition(0);
+    fos.truncate();
+    juce::PNGImageFormat png;
+    return png.writeImageToStream(img, fos);
+}
+
+bool imagesBitIdentical(const juce::Image& a, const juce::Image& b) {
+    if (a.getWidth() != b.getWidth() || a.getHeight() != b.getHeight()) return false;
+    juce::Image::BitmapData da(a, juce::Image::BitmapData::readOnly);
+    juce::Image::BitmapData db(b, juce::Image::BitmapData::readOnly);
+    for (int y = 0; y < a.getHeight(); ++y) {
+        if (std::memcmp(da.getLinePointer(y), db.getLinePointer(y), static_cast<size_t>(a.getWidth()) * 4u) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void runAllUiInvariants(const juce::File& tempStorage) {
+    std::printf("Running OpenAMATC1Shot UI, Gesture, Menu, Wheel, Keybed & QWERTY invariants...\n");
+
+    OpenAMAtc1Processor proc;
+    proc.setTestStorageFolder(tempStorage);
+    proc.prepareToPlay(48000.0, 256);
+
+    auto ed = std::make_unique<OpenAMAtc1Editor>(proc);
+    ed->setDeterministicSnapshotMode(true);
+    ed->setBounds(0, 0, 1440, 1184);
+    ed->panel().setExpanded(true, false);
+    ed->panel().setBounds(0, 0, 1440, 1184);
+    ed->panel().refreshSnapshot();
+
+    auto& panel = ed->panel();
+    const auto& deck = panel.editorDeck();
+    const auto& slots = deck.slots();
+    const auto& cards = deck.cards();
+
+    // -------------------------------------------------------------------------
+    // 1. Geometry, Uniqueness, Zero-Overlap & Worst-Case Text-Fit
+    // -------------------------------------------------------------------------
+    check(slots.size() == atc1::kParamCount, "All 71 ParamIds appear in Atc1EditorDeck");
+
+    std::set<int> seenIds;
+    for (size_t i = 0; i < slots.size(); ++i) {
+        seenIds.insert(static_cast<int>(slots[i].id));
+        const int hit = deck.hitTestSlot(slots[i].bounds.getCentre());
+        checkFmt(hit == static_cast<int>(i), "hitTestSlot(center) matches slot " + juce::String(int(i)));
+    }
+    check(seenIds.size() == atc1::kParamCount, "Every ParamId appears exactly once (no duplicates/omissions)");
+
+    int cardOverlaps = 0;
+    for (size_t i = 0; i < cards.size(); ++i) {
+        for (size_t j = i + 1; j < cards.size(); ++j) {
+            if (cards[i].bounds.intersects(cards[j].bounds)) ++cardOverlaps;
+        }
+    }
+    check(cardOverlaps == 0, "Zero pairwise overlap across all 10 editor cards");
+
+    int slotOverlaps = 0;
+    for (size_t i = 0; i < slots.size(); ++i) {
+        for (size_t j = i + 1; j < slots.size(); ++j) {
+            if (slots[i].bounds.reduced(0.5f).intersects(slots[j].bounds.reduced(0.5f))) ++slotOverlaps;
+        }
+    }
+    check(slotOverlaps == 0, "Zero pairwise overlap across all 71 editor control slots");
+
+    // Worst-case GlyphArrangement text-fit across all 71 slots & 2U 3-digit LED.
+    int textOverflows = 0;
+    for (const auto& sl : slots) {
+        const auto& sp = atc1::spec(sl.id);
+        const float lblW = juce::GlyphArrangement::getStringWidth(atc1ui::Atc1EditorDeck::shortLabelFont(), sp.shortLabel);
+        if (sp.kind != atc1::ControlKind::Segmented && lblW > sl.bounds.getWidth() + 3.0f) {
+            std::printf("  TEXT FIT WARN: shortLabel '%s' w=%.1f > slotW=%.1f\n",
+                        sp.shortLabel, lblW, sl.bounds.getWidth());
+            ++textOverflows;
+        }
+        const int step = (sp.maxVal - sp.minVal > 20) ? std::max(1, (sp.maxVal - sp.minVal) / 16) : 1;
+        for (int v = sp.minVal; v <= sp.maxVal; v += step) {
+            const auto led3 = atc1::formatLed3(sl.id, v);
+            if (led3.size() > 3) ++textOverflows;
+            if (sp.kind == atc1::ControlKind::Segmented) {
+                const float segW = sl.pillBounds.getWidth() / static_cast<float>(std::max(1, sl.segmentCount));
+                const float vw = juce::GlyphArrangement::getStringWidth(atc1ui::Atc1EditorDeck::segmentedFont(), atc1::formatValue(sp, v));
+                if (vw > segW + 1.5f) {
+                    std::printf("  TEXT FIT WARN: seg '%s' val '%s' w=%.1f > segW=%.1f\n",
+                                sp.apvtsId, atc1::formatValue(sp, v).c_str(), vw, segW);
+                    ++textOverflows;
+                }
+                continue;
+            }
+            const float vw = juce::GlyphArrangement::getStringWidth(atc1ui::Atc1EditorDeck::valuePillFont(), atc1::formatValue(sp, v));
+            if (vw > sl.pillBounds.getWidth() + 1.5f) {
+                std::printf("  TEXT FIT WARN: pill '%s' val '%s' w=%.1f > pillW=%.1f\n",
+                            sp.apvtsId, atc1::formatValue(sp, v).c_str(), vw, sl.pillBounds.getWidth());
+                ++textOverflows;
+            }
+        }
+    }
+    check(textOverflows == 0, "Worst-case GlyphArrangement::getStringWidth passes for all 71 controls + 2U LED");
+
+    // -------------------------------------------------------------------------
+    // 2. True EVERY-Control-Slot Mouse Sweep + Strict 1:1 GestureRecorder
+    // -------------------------------------------------------------------------
+    GestureRecorder rec(proc);
+    rec.trackOutsideWrites = true;
+    int movedSlots = 0;
+
+    for (size_t i = 0; i < slots.size(); ++i) {
+        const auto& sl = slots[i];
+        const auto& sp = atc1::spec(sl.id);
+        const int before = proc.getUiSnapshot().paramValue(sl.id);
+        rec.reset();
+
+        if (sp.kind == atc1::ControlKind::Knob) {
+            const auto c = panel.logicalToComponent(sl.knobBounds.getCentre());
+            const float dragDir = (before > (sp.minVal + sp.maxVal) / 2) ? 65.0f : -65.0f;
+            panel.mouseDown(makeMouseEvent(panel, c, juce::ModifierKeys::leftButtonModifier));
+            panel.mouseDrag(makeMouseEvent(panel, { c.x, c.y + dragDir }, juce::ModifierKeys::leftButtonModifier, 1, c));
+            panel.mouseUp(makeMouseEvent(panel, { c.x, c.y + dragDir }, juce::ModifierKeys(), 1, c));
+
+            const int after = proc.getUiSnapshot().paramValue(sl.id);
+            checkFmt(after != before, "Knob drag moved " + juce::String(sp.apvtsId));
+            checkFmt(rec.beginCount == 1 && rec.endCount == 1 && rec.nestedBegins == 0
+                     && rec.unmatchedEnds == 0 && rec.writesOutsideGesture == 0,
+                     "1:1 gesture on knob " + juce::String(sp.apvtsId));
+            if (after != before) ++movedSlots;
+            continue;
+        }
+
+        if (sp.kind == atc1::ControlKind::Toggle) {
+            const auto c = panel.logicalToComponent(sl.pillBounds.getCentre());
+            panel.mouseDown(makeMouseEvent(panel, c, juce::ModifierKeys::leftButtonModifier));
+            panel.mouseUp(makeMouseEvent(panel, c, juce::ModifierKeys(), 1, c));
+            const int after = proc.getUiSnapshot().paramValue(sl.id);
+            checkFmt(after != before, "Toggle click flipped " + juce::String(sp.apvtsId));
+            checkFmt(rec.beginCount == 1 && rec.endCount == 1 && rec.writesOutsideGesture == 0,
+                     "1:1 gesture on toggle " + juce::String(sp.apvtsId));
+            if (after != before) ++movedSlots;
+            continue;
+        }
+
+        if (sp.kind == atc1::ControlKind::Segmented) {
+            const int curIdx = before - sp.minVal;
+            const int nextIdx = (curIdx + 1) % sl.segmentCount;
+            const float segW = sl.pillBounds.getWidth() / static_cast<float>(sl.segmentCount);
+            const juce::Point<float> logPt(sl.pillBounds.getX() + (static_cast<float>(nextIdx) + 0.5f) * segW,
+                                           sl.pillBounds.getCentreY());
+            const auto c = panel.logicalToComponent(logPt);
+            panel.mouseDown(makeMouseEvent(panel, c, juce::ModifierKeys::leftButtonModifier));
+            panel.mouseUp(makeMouseEvent(panel, c, juce::ModifierKeys(), 1, c));
+            const int after = proc.getUiSnapshot().paramValue(sl.id);
+            checkFmt(after == sp.minVal + nextIdx, "Segmented click moved " + juce::String(sp.apvtsId));
+            checkFmt(rec.beginCount == 1 && rec.endCount == 1 && rec.writesOutsideGesture == 0,
+                     "1:1 gesture on segmented " + juce::String(sp.apvtsId));
+            if (after != before) ++movedSlots;
+            continue;
+        }
+
+        // ControlKind::Menu -> test wheel step (1:1 gesture) + popup cancel emits 0 gestures!
+        const auto c = panel.logicalToComponent(sl.pillBounds.getCentre());
+        juce::MouseWheelDetails wd{};
+        wd.deltaY = (before < sp.maxVal) ? 1.0f : -1.0f;
+        panel.mouseWheelMove(makeMouseEvent(panel, c, juce::ModifierKeys()), wd);
+        const int after = proc.getUiSnapshot().paramValue(sl.id);
+        checkFmt(after != before, "Menu wheel step moved " + juce::String(sp.apvtsId));
+        checkFmt(rec.beginCount == 1 && rec.endCount == 1 && rec.writesOutsideGesture == 0,
+                 "1:1 gesture on menu wheel " + juce::String(sp.apvtsId));
+        if (after != before) ++movedSlots;
+    }
+    check(movedSlots == static_cast<int>(atc1::kParamCount), "Every single one of the 71 editor slots moved via MouseEvent");
+
+    // Double-click reset + post-double-click drag jitter must NOT snap back.
+    {
+        size_t cutSlot = 0;
+        for (size_t i = 0; i < slots.size(); ++i) {
+            if (slots[i].id == atc1::ParamId::VcfCutoff) { cutSlot = i; break; }
+        }
+        proc.uiSetParam(atc1::ParamId::VcfCutoff, 22);
+        panel.refreshSnapshot();
+        rec.reset();
+        const auto c = panel.logicalToComponent(slots[cutSlot].knobBounds.getCentre());
+        panel.mouseDoubleClick(makeMouseEvent(panel, c, juce::ModifierKeys::leftButtonModifier, 2));
+        panel.mouseDrag(makeMouseEvent(panel, { c.x, c.y + 40.0f }, juce::ModifierKeys::leftButtonModifier, 2, c));
+        panel.mouseUp(makeMouseEvent(panel, { c.x, c.y + 40.0f }, juce::ModifierKeys(), 2, c));
+        check(proc.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == atc1::spec(atc1::ParamId::VcfCutoff).defaultVal,
+              "Double-click reset holds default even with post-double-click drag jitter");
+        check(rec.beginCount == 1 && rec.endCount == 1, "Double-click reset emits exact 1:1 gesture");
+
+        // Scroll wheel at max boundary emits 0 gestures.
+        proc.uiSetParam(atc1::ParamId::VcfCutoff, 127);
+        panel.refreshSnapshot();
+        rec.reset();
+        juce::MouseWheelDetails wd{};
+        wd.deltaY = 1.0f;
+        panel.mouseWheelMove(makeMouseEvent(panel, c, juce::ModifierKeys()), wd);
+        check(rec.beginCount == 0 && rec.endCount == 0, "Scroll wheel at boundary is a clean 0-gesture no-op");
+
+        // Mid-drag collapse cleanly closes gesture.
+        rec.reset();
+        panel.mouseDown(makeMouseEvent(panel, c, juce::ModifierKeys::leftButtonModifier));
+        panel.setExpanded(false, false);
+        check(rec.beginCount == 1 && rec.endCount == 1 && !rec.anyOpenGesture(),
+              "Mid-drag editor collapse cleanly ends active automation gesture");
+        panel.setExpanded(true, false);
+    }
+
+    // 2U pads + Q-Knob + 1U cartridge bay sweep.
+    {
+        rec.reset();
+        const auto padPt = panel.logicalToComponent(panel.padBounds(atc1::PadVcfRes).getCentre());
+        panel.mouseDown(makeMouseEvent(panel, padPt, juce::ModifierKeys::leftButtonModifier));
+        panel.mouseUp(makeMouseEvent(panel, padPt, juce::ModifierKeys(), 1, padPt));
+        check(proc.getUiSnapshot().activeEditParam == atc1::ParamId::VcfResonance,
+              "2U membrane pad selects VCF Resonance for central encoder");
+
+        const int resBefore = proc.getUiSnapshot().paramValue(atc1::ParamId::VcfResonance);
+        const auto encPt = panel.logicalToComponent(panel.encoderBounds().getCentre());
+        panel.mouseDown(makeMouseEvent(panel, encPt, juce::ModifierKeys::leftButtonModifier));
+        panel.mouseDrag(makeMouseEvent(panel, { encPt.x, encPt.y - 50.0f }, juce::ModifierKeys::leftButtonModifier, 1, encPt));
+        panel.mouseUp(makeMouseEvent(panel, { encPt.x, encPt.y - 50.0f }, juce::ModifierKeys(), 1, encPt));
+        check(proc.getUiSnapshot().paramValue(atc1::ParamId::VcfResonance) != resBefore,
+              "2U central Q-Knob drag moves active selected parameter");
+        check(rec.beginCount == 1 && rec.endCount == 1, "2U central Q-Knob emits 1:1 gesture");
+
+        // 1U Cartridge Bay clicks switch all 4 cartridges (reset to 0 first so 1->2->3->0 all change).
+        proc.uiSetParam(atc1::ParamId::CartridgeType, 0);
+        panel.refreshSnapshot();
+        for (int cart : { 1, 2, 3, 0 }) {
+            rec.reset();
+            const auto cp = panel.logicalToComponent(panel.cartridgeSlotBounds(cart).getCentre());
+            panel.mouseDown(makeMouseEvent(panel, cp, juce::ModifierKeys::leftButtonModifier));
+            panel.mouseUp(makeMouseEvent(panel, cp, juce::ModifierKeys(), 1, cp));
+            check(proc.getUiSnapshot().paramValue(atc1::ParamId::CartridgeType) == cart,
+                  "1U cartridge slot click switches active cartridge");
+            check(rec.beginCount == 1 && rec.endCount == 1, "1U cartridge click emits 1:1 gesture");
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Unified Menu (Right-click + Alt-click), Lock Param, 34 CCs & State
+    // -------------------------------------------------------------------------
+    {
+        rec.trackOutsideWrites = false;
+        // EDITOR toggle ignores Right-click & Alt-click.
+        const auto edPt = panel.logicalToComponent(panel.editorToggleBounds().getCentre());
+        panel.mouseDown(makeMouseEvent(panel, edPt, juce::ModifierKeys::rightButtonModifier));
+        check(panel.isExpanded(), "EDITOR toggle ignores Right-click");
+        panel.mouseDown(makeMouseEvent(panel, edPt, juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier));
+        check(panel.isExpanded(), "EDITOR toggle ignores Alt-click");
+        check(OpenAMAtc1Editor::computeFittedWidth(1440, 1440.0f, 1184.0f, { 0, 0, 1280, 720 }) <= 1248,
+              "computeFittedWidth clamps expanded editor cleanly to display work area");
+
+        // Right-click & Alt-click on toggle slot do NOT toggle value!
+        size_t togSlot = 0;
+        for (size_t i = 0; i < slots.size(); ++i) {
+            if (slots[i].id == atc1::ParamId::Osc1Tri) { togSlot = i; break; }
+        }
+        const int triBefore = proc.getUiSnapshot().paramValue(atc1::ParamId::Osc1Tri);
+        const auto tp = panel.logicalToComponent(slots[togSlot].pillBounds.getCentre());
+        panel.mouseDown(makeMouseEvent(panel, tp, juce::ModifierKeys::rightButtonModifier));
+        juce::PopupMenu::dismissAllActiveMenus();
+        check(proc.getUiSnapshot().paramValue(atc1::ParamId::Osc1Tri) == triBefore,
+              "Right-click opens unified menu without toggling control");
+        panel.mouseDown(makeMouseEvent(panel, tp, juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier));
+        juce::PopupMenu::dismissAllActiveMenus();
+        check(proc.getUiSnapshot().paramValue(atc1::ParamId::Osc1Tri) == triBefore,
+              "Alt-click opens unified menu without toggling control");
+
+        // Pre-seeded 34 native CCs check.
+        int seededCount = 0;
+        for (const auto& s : atc1::allParams()) {
+            if (s.nativeCc != atc1::kNoCc && proc.midiCc().assignment(s.apvtsId) == static_cast<int>(s.nativeCc)) {
+                ++seededCount;
+            }
+        }
+        check(seededCount == 34, "All 34 verified native ATC-1 CCs are pre-seeded in MidiCcMapping");
+
+        // Lock Param preserves value across Program Change, Bank Change, SysEx load & Randomize,
+        // while allowing direct UI edit & incoming MIDI CC.
+        proc.uiSetParam(atc1::ParamId::VcfCutoff, 111);
+        proc.midiCc().setLocked("vcf_cutoff", true);
+        proc.uiSelectProgram(0, 12);
+        check(proc.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == 111, "Lock Param survives Program Change");
+        proc.uiSelectBank(2);
+        check(proc.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == 111, "Lock Param survives Bank Change");
+        const auto syx = atc1::encodeSingleSysex(atc1::makeInitPatch(0), 0, 0);
+        proc.loadSysexBytes(syx.data(), syx.size(), true);
+        check(proc.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == 111, "Lock Param survives SysEx load");
+        proc.uiRandomizePatch(0x123456u);
+        check(proc.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == 111, "Lock Param survives Randomize");
+        proc.uiSetParam(atc1::ParamId::VcfCutoff, 93);
+        check(proc.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == 93, "Locked Param still allows direct UI edit");
+
+        // Incoming CC moves effective value & remapping avoids double-triggering.
+        proc.midiCc().assignCc("vcf_cutoff", -1); // Explicitly Unassigned
+        proc.midiCc().startLearn("vcf_res");
+        {
+            juce::MidiBuffer ccMidi;
+            ccMidi.addEvent(juce::MidiMessage::controllerEvent(1, 105, 90), 0);
+            pumpAudio(proc, 1, 256, &ccMidi);
+        }
+        check(proc.midiCc().assignment("vcf_res") == 105, "Wiggle-to-Learn binds CC 105 to vcf_res");
+        check(proc.midiCc().assignment("vcf_cutoff") == -1, "Explicitly Unassigned vcf_cutoff stays unassigned");
+        check(proc.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == 93,
+              "Remapped CC 105 does NOT double-trigger vcf_cutoff");
+        check(proc.getUiSnapshot().paramValue(atc1::ParamId::VcfResonance) == 90,
+              "Remapped CC 105 visibly updates vcf_res effective value in UiSnapshot");
+
+        // Hardened state round-trip: dirty APVTS flush (WITHOUT processBlock!), Unassigned CC, Learned CC, Lock, editorExpanded sync!
+        proc.uiSetParam(atc1::ParamId::Osc1Pw, 77);
+        proc.setEditorExpanded(false);
+        juce::MemoryBlock stateBlob;
+        proc.getStateInformation(stateBlob);
+
+        OpenAMAtc1Processor proc2;
+        proc2.setTestStorageFolder(tempStorage);
+        proc2.prepareToPlay(48000.0, 256);
+        auto ed2 = std::make_unique<OpenAMAtc1Editor>(proc2);
+        ed2->panel().setExpanded(true, false);
+        proc2.setStateInformation(stateBlob.getData(), static_cast<int>(stateBlob.getSize()));
+        ed2->panel().refreshSnapshot();
+
+        check(proc2.getUiSnapshot().paramValue(atc1::ParamId::Osc1Pw) == 77,
+              "Dirty APVTS edit survives getStateInformation/setStateInformation without processBlock");
+        check(proc2.midiCc().assignment("vcf_cutoff") == -1,
+              "Explicitly Unassigned CC survives state round-trip (ccMapSeeded respected)");
+        check(proc2.midiCc().assignment("vcf_res") == 105,
+              "Learned CC binding survives state round-trip");
+        check(proc2.midiCc().isLocked("vcf_cutoff"),
+              "Lock Param state survives state round-trip");
+        check(!ed2->panel().isExpanded(),
+              "Open editor syncs editorExpanded from setStateInformation inside refreshSnapshot()");
+
+        proc.midiCc().setLocked("vcf_cutoff", false);
+        proc.midiCc().assignCc("vcf_cutoff", 105);
+        proc.midiCc().assignCc("vcf_res", 106);
+        proc.setEditorExpanded(true);
+        panel.setExpanded(true, false);
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. ProcessBlock-Pumped Pitch Bend Wheel, Mod Wheel, Keybed & QWERTY DSP
+    // -------------------------------------------------------------------------
+    {
+        // Configure clean deterministic test voice (single Triangle/Saw on OSC 1, no glide).
+        proc.uiInitPatch();
+        proc.uiSetParam(atc1::ParamId::Osc1Tri, 0);
+        proc.uiSetParam(atc1::ParamId::Osc1Saw, 1);
+        proc.uiSetParam(atc1::ParamId::Mix1, 120);
+        proc.uiSetParam(atc1::ParamId::Mix2, 0);
+        proc.uiSetParam(atc1::ParamId::VcfCutoff, 52);
+        proc.uiSetParam(atc1::ParamId::VcfResonance, 16);
+        proc.uiSetParam(atc1::ParamId::Env1Amount, 0);
+        proc.uiSetParam(atc1::ParamId::Env2Attack, 0);
+        proc.uiSetParam(atc1::ParamId::Env2Sustain, 127);
+        proc.uiSetParam(atc1::ParamId::Env2VelSens, 0);
+        proc.uiSetParam(atc1::ParamId::BendOscRange, 12);
+        proc.uiSetParam(atc1::ParamId::BendVcfAmount, 0);
+        panel.refreshSnapshot();
+
+        // 4a. Pitch Bend Wheel: drag up -> pump -> pitchBendNow > 0.25 AND audible pitch increase (~2x at +12 ST).
+        proc.uiNoteOn(48, 110);
+        const auto baseTone = pumpAudio(proc, 12, 256);
+
+        const auto pwC = panel.logicalToComponent(panel.pitchWheelBounds().getCentre());
+        panel.mouseDown(makeMouseEvent(panel, pwC, juce::ModifierKeys::leftButtonModifier));
+        panel.mouseDrag(makeMouseEvent(panel, { pwC.x, pwC.y - 90.0f }, juce::ModifierKeys::leftButtonModifier, 1, pwC));
+        const auto bentTone = pumpAudio(proc, 16, 256);
+        check(proc.pitchBendNow() > 0.25f, "Pitch Bend drag updates pitchBendNow > 0.25 after processBlock");
+        check(bentTone.zeroCrossHz > baseTone.zeroCrossHz * 1.75,
+              "Pitch Bend +12 ST produces audible ~2x pitch increase in processBlock audio");
+
+        // Pitch Bend -> VCF Cutoff Bend target (BendVcfAmount = 127, BendOscRange = 0).
+        proc.uiSetParam(atc1::ParamId::BendOscRange, 0);
+        proc.uiSetParam(atc1::ParamId::BendVcfAmount, 127);
+        panel.mouseUp(makeMouseEvent(panel, { pwC.x, pwC.y - 90.0f }, juce::ModifierKeys(), 1, pwC));
+        const auto centerTone = pumpAudio(proc, 12, 256);
+        check(std::abs(proc.pitchBendNow()) < 0.01f, "Pitch Bend spring-returns to 0.0 on mouseUp after processBlock");
+
+        panel.mouseDown(makeMouseEvent(panel, pwC, juce::ModifierKeys::leftButtonModifier));
+        panel.mouseDrag(makeMouseEvent(panel, { pwC.x, pwC.y - 90.0f }, juce::ModifierKeys::leftButtonModifier, 1, pwC));
+        const auto vcfBentTone = pumpAudio(proc, 14, 256);
+        check(vcfBentTone.hiFreqRatio > centerTone.hiFreqRatio * 1.20,
+              "Pitch Bend VCF target produces audible cutoff brightness increase");
+
+        // focusLost() snaps mid-drag Pitch Bend to 0.0.
+        panel.focusLost(juce::Component::focusChangedDirectly);
+        pumpAudio(proc, 4, 256);
+        check(std::abs(proc.pitchBendNow()) < 0.01f, "focusLost() snaps mid-drag Pitch Bend to 0.0");
+
+        // Scroll wheel over Pitch Bend never latches.
+        juce::MouseWheelDetails pwScroll{};
+        pwScroll.deltaY = 1.0f;
+        panel.mouseWheelMove(makeMouseEvent(panel, pwC, juce::ModifierKeys()), pwScroll);
+        pumpAudio(proc, 3, 256);
+        check(std::abs(proc.pitchBendNow()) < 0.01f, "Scroll wheel over Pitch Bend never latches");
+
+        // Host MIDI Pitch Wheel 16383 updates UI wheel, CC 121 resets to 0.0.
+        {
+            juce::MidiBuffer mb;
+            mb.addEvent(juce::MidiMessage::pitchWheel(1, 16383), 0);
+            pumpAudio(proc, 2, 256, &mb);
+            check(proc.pitchBendNow() > 0.98f && proc.getUiSnapshot().pitchBend > 0.98f,
+                  "Host MIDI pitch wheel 16383 updates audio & UI wheel");
+            juce::MidiBuffer rst;
+            rst.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 0);
+            pumpAudio(proc, 2, 256, &rst);
+            check(std::abs(proc.pitchBendNow()) < 0.01f, "CC 121 resets Pitch Bend to 0.0");
+        }
+
+        // Mid-drag editor destruction snaps Pitch Bend to 0.0.
+        {
+            auto tmpEd = std::make_unique<OpenAMAtc1Editor>(proc);
+            tmpEd->setBounds(0, 0, 1440, 1184);
+            tmpEd->panel().setBounds(0, 0, 1440, 1184);
+            const auto c = tmpEd->panel().logicalToComponent(tmpEd->panel().pitchWheelBounds().getCentre());
+            tmpEd->panel().mouseDown(makeMouseEvent(tmpEd->panel(), c, juce::ModifierKeys::leftButtonModifier));
+            tmpEd->panel().mouseDrag(makeMouseEvent(tmpEd->panel(), { c.x, c.y - 80.0f }, juce::ModifierKeys::leftButtonModifier, 1, c));
+            pumpAudio(proc, 2, 256);
+            check(proc.pitchBendNow() > 0.25f, "Temp editor pitch drag engaged");
+            tmpEd.reset();
+            pumpAudio(proc, 3, 256);
+            check(std::abs(proc.pitchBendNow()) < 0.01f, "Destroying editor mid-drag snaps Pitch Bend to 0.0");
+        }
+
+        // 4b. Mod Wheel (CC 1): latches on mouseUp + measurable audio/spectral delta on VCF Cutoff & XMOD.
+        proc.uiSetParam(atc1::ParamId::VcfCutoff, 42);
+        proc.uiSetParam(atc1::ParamId::ModWheelDest, 6); // VCF Cutoff
+        proc.uiSetParam(atc1::ParamId::ModWheelDepth, 99);
+        panel.refreshSnapshot();
+        const auto mwBase = pumpAudio(proc, 10, 256);
+
+        const auto mwC = panel.logicalToComponent(panel.modWheelBounds().getCentre());
+        panel.mouseDown(makeMouseEvent(panel, mwC, juce::ModifierKeys::leftButtonModifier));
+        panel.mouseDrag(makeMouseEvent(panel, { mwC.x, mwC.y - 100.0f }, juce::ModifierKeys::leftButtonModifier, 1, mwC));
+        panel.mouseUp(makeMouseEvent(panel, { mwC.x, mwC.y - 100.0f }, juce::ModifierKeys(), 1, mwC));
+        const auto mwHigh = pumpAudio(proc, 14, 256);
+        check(proc.modWheelNow() > 0.25f, "Mod Wheel stays latched > 0.25 after mouseUp + processBlock");
+        check(mwHigh.hiFreqRatio > mwBase.hiFreqRatio * 1.25,
+              "Mod Wheel routed to VCF Cutoff produces measurable spectral brightness delta");
+
+        // Double-click resets Mod Wheel < 0.01.
+        panel.mouseDoubleClick(makeMouseEvent(panel, mwC, juce::ModifierKeys::leftButtonModifier, 2));
+        pumpAudio(proc, 3, 256);
+        check(proc.modWheelNow() < 0.01f, "Mod Wheel double-click resets to < 0.01");
+
+        // 3 scroll ticks accumulate monotonically.
+        panel.refreshSnapshot();
+        float prevMw = proc.modWheelNow();
+        bool monoInc = true;
+        for (int t = 0; t < 3; ++t) {
+            juce::MouseWheelDetails mwScroll{};
+            mwScroll.deltaY = 1.0f;
+            panel.mouseWheelMove(makeMouseEvent(panel, mwC, juce::ModifierKeys()), mwScroll);
+            pumpAudio(proc, 2, 256);
+            panel.refreshSnapshot();
+            if (proc.modWheelNow() <= prevMw + 0.01f) monoInc = false;
+            prevMw = proc.modWheelNow();
+        }
+        check(monoInc, "Mod Wheel 3 scroll ticks accumulate monotonically");
+
+        // Host CC 1 = 100 updates UI wheel, CC 121 resets to 0.0.
+        {
+            juce::MidiBuffer mb;
+            mb.addEvent(juce::MidiMessage::controllerEvent(1, 1, 100), 0);
+            pumpAudio(proc, 2, 256, &mb);
+            check(std::abs(proc.modWheelNow() - (100.0f / 127.0f)) < 0.02f, "Host CC 1 = 100 updates Mod Wheel");
+            juce::MidiBuffer rst;
+            rst.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 0);
+            pumpAudio(proc, 2, 256, &rst);
+            check(proc.modWheelNow() < 0.01f, "CC 121 resets Mod Wheel to 0.0");
+        }
+        proc.uiNoteOff(48);
+        pumpAudio(proc, 8, 256);
+
+        // 4c. Onscreen Keyboard: white & black keys, Y-axis velocity, glissando + off-keybed release, host MIDI, right-click safety, teardown.
+        proc.uiSetParam(atc1::ParamId::VcfCutoff, 110);
+        proc.uiSetParam(atc1::ParamId::Env2VelSens, 127);
+        proc.uiSetParam(atc1::ParamId::Env2Release, 0);
+        panel.refreshSnapshot();
+
+        for (int testNote : { 36, 49, 60, 66, 72, 84 }) {
+            const auto kr = panel.keyBoundsForMidi(testNote);
+            checkFmt(!kr.isEmpty(), "Keybed rect exists for MIDI " + juce::String(testNote));
+            const auto kp = panel.logicalToComponent({ kr.getCentreX(), kr.getBottom() - 10.0f });
+            panel.mouseDown(makeMouseEvent(panel, kp, juce::ModifierKeys::leftButtonModifier));
+            const auto st = pumpAudio(proc, 6, 256);
+            checkFmt(st.peak > 0.01f && isBitSet(testNote, proc.heldNotesLo(), proc.heldNotesHi()),
+                     "Onscreen key click produces audio & sets heldNotes for MIDI " + juce::String(testNote));
+            panel.mouseUp(makeMouseEvent(panel, kp, juce::ModifierKeys(), 1, kp));
+            pumpAudio(proc, 3, 256);
+            checkFmt(!isBitSet(testNote, proc.heldNotesLo(), proc.heldNotesHi()),
+                     "Onscreen key release clears heldNotes for MIDI " + juce::String(testNote));
+        }
+
+        // Top vs Bottom Y velocity response.
+        {
+            const auto kr = panel.keyBoundsForMidi(60);
+            const auto topPt = panel.logicalToComponent({ kr.getCentreX(), kr.getY() + 6.0f });
+            const auto botPt = panel.logicalToComponent({ kr.getCentreX(), kr.getBottom() - 6.0f });
+            panel.mouseDown(makeMouseEvent(panel, topPt, juce::ModifierKeys::leftButtonModifier));
+            const auto stTop = pumpAudio(proc, 6, 256);
+            panel.mouseUp(makeMouseEvent(panel, topPt, juce::ModifierKeys(), 1, topPt));
+            pumpAudio(proc, 4, 256);
+
+            panel.mouseDown(makeMouseEvent(panel, botPt, juce::ModifierKeys::leftButtonModifier));
+            const auto stBot = pumpAudio(proc, 6, 256);
+            panel.mouseUp(makeMouseEvent(panel, botPt, juce::ModifierKeys(), 1, botPt));
+            pumpAudio(proc, 4, 256);
+            check(stBot.rms > stTop.rms * 1.4, "Keybed vertical Y velocity produces higher amplitude at bottom vs top");
+        }
+
+        // Glissando + clean off-keybed release BEFORE mouseUp.
+        {
+            const auto c3 = panel.keyBoundsForMidi(48);
+            const auto d3 = panel.keyBoundsForMidi(50);
+            const auto pC3 = panel.logicalToComponent({ c3.getCentreX(), c3.getBottom() - 12.0f });
+            const auto pD3 = panel.logicalToComponent({ d3.getCentreX(), d3.getBottom() - 12.0f });
+            const auto pOff = panel.logicalToComponent({ c3.getCentreX(), panel.keybedBounds().getY() - 25.0f });
+
+            panel.mouseDown(makeMouseEvent(panel, pC3, juce::ModifierKeys::leftButtonModifier));
+            pumpAudio(proc, 2, 256);
+            check(isBitSet(48, proc.heldNotesLo(), proc.heldNotesHi()), "Glissando starts on C3 (48)");
+
+            panel.mouseDrag(makeMouseEvent(panel, pD3, juce::ModifierKeys::leftButtonModifier, 1, pC3));
+            pumpAudio(proc, 2, 256);
+            check(!isBitSet(48, proc.heldNotesLo(), proc.heldNotesHi()) && isBitSet(50, proc.heldNotesLo(), proc.heldNotesHi()),
+                  "Glissando cleanly transitions from C3 to D3");
+
+            panel.mouseDrag(makeMouseEvent(panel, pOff, juce::ModifierKeys::leftButtonModifier, 1, pC3));
+            pumpAudio(proc, 2, 256);
+            check(proc.heldNotesLo() == 0 && proc.heldNotesHi() == 0,
+                  "Dragging off keybed releases note BEFORE mouseUp");
+            panel.mouseUp(makeMouseEvent(panel, pOff, juce::ModifierKeys(), 1, pC3));
+        }
+
+        // Right-click plays zero notes & overlapping press releases prior note.
+        {
+            const auto c4 = panel.keyBoundsForMidi(60);
+            const auto e4 = panel.keyBoundsForMidi(64);
+            const auto pC4 = panel.logicalToComponent({ c4.getCentreX(), c4.getBottom() - 10.0f });
+            const auto pE4 = panel.logicalToComponent({ e4.getCentreX(), e4.getBottom() - 10.0f });
+
+            panel.mouseDown(makeMouseEvent(panel, pC4, juce::ModifierKeys::rightButtonModifier));
+            pumpAudio(proc, 2, 256);
+            check(proc.heldNotesLo() == 0 && proc.heldNotesHi() == 0, "Right-click on keybed plays zero notes");
+
+            panel.mouseDown(makeMouseEvent(panel, pC4, juce::ModifierKeys::leftButtonModifier));
+            pumpAudio(proc, 2, 256);
+            panel.mouseDown(makeMouseEvent(panel, pE4, juce::ModifierKeys::leftButtonModifier));
+            pumpAudio(proc, 2, 256);
+            check(!isBitSet(60, proc.heldNotesLo(), proc.heldNotesHi()) && isBitSet(64, proc.heldNotesLo(), proc.heldNotesHi()),
+                  "Overlapping left press releases prior note");
+            panel.mouseUp(makeMouseEvent(panel, pE4, juce::ModifierKeys(), 1, pE4));
+            pumpAudio(proc, 2, 256);
+        }
+
+        // Host MIDI noteOn / noteOff updates heldNotesLo/Hi.
+        {
+            juce::MidiBuffer onM, offM;
+            onM.addEvent(juce::MidiMessage::noteOn(1, 67, juce::uint8(100)), 0);
+            pumpAudio(proc, 2, 256, &onM);
+            check(isBitSet(67, proc.heldNotesLo(), proc.heldNotesHi()), "Host MIDI noteOn sets heldNotesHi");
+            offM.addEvent(juce::MidiMessage::noteOff(1, 67), 0);
+            pumpAudio(proc, 2, 256, &offM);
+            check(!isBitSet(67, proc.heldNotesLo(), proc.heldNotesHi()), "Host MIDI noteOff clears heldNotesHi");
+        }
+
+        // Editor destruction mid-press releases keybed note.
+        {
+            auto tmpEd = std::make_unique<OpenAMAtc1Editor>(proc);
+            tmpEd->setBounds(0, 0, 1440, 1184);
+            tmpEd->panel().setBounds(0, 0, 1440, 1184);
+            const auto kr = tmpEd->panel().keyBoundsForMidi(62);
+            const auto kp = tmpEd->panel().logicalToComponent({ kr.getCentreX(), kr.getBottom() - 10.0f });
+            tmpEd->panel().mouseDown(makeMouseEvent(tmpEd->panel(), kp, juce::ModifierKeys::leftButtonModifier));
+            pumpAudio(proc, 2, 256);
+            check(isBitSet(62, proc.heldNotesLo(), proc.heldNotesHi()), "Temp editor keybed press active");
+            tmpEd.reset();
+            pumpAudio(proc, 2, 256);
+            check(proc.heldNotesLo() == 0 && proc.heldNotesHi() == 0,
+                  "Destroying editor mid-press releases active keybed note");
+        }
+
+        // 4d. QWERTY & focusLost() via ed->syncQwertyKeys(pred, mods).
+        {
+            ed->syncQwertyKeys([](int c) { return c == 'Q'; }, juce::ModifierKeys());
+            const auto stQ = pumpAudio(proc, 6, 256);
+            check(isBitSet(60, proc.heldNotesLo(), proc.heldNotesHi()) && stQ.peak > 0.01f,
+                  "QWERTY 'Q' triggers MIDI 60 and produces audio > 0.01");
+
+            ed->focusLost(juce::Component::focusChangedDirectly);
+            pumpAudio(proc, 2, 256);
+            check(!isBitSet(60, proc.heldNotesLo(), proc.heldNotesHi()),
+                  "focusLost() releases held QWERTY MIDI 60");
+
+            // 'Z' + Esc releases + clean retrigger.
+            ed->syncQwertyKeys([](int c) { return c == 'Z'; }, juce::ModifierKeys());
+            pumpAudio(proc, 2, 256);
+            check(isBitSet(48, proc.heldNotesLo(), proc.heldNotesHi()), "QWERTY 'Z' activates MIDI 48");
+            ed->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+            pumpAudio(proc, 2, 256);
+            check(proc.heldNotesLo() == 0 && proc.heldNotesHi() == 0, "Esc releases QWERTY note and panics");
+            ed->syncQwertyKeys([](int c) { return c == 'Z'; }, juce::ModifierKeys());
+            pumpAudio(proc, 2, 256);
+            check(isBitSet(48, proc.heldNotesLo(), proc.heldNotesHi()), "QWERTY 'Z' retriggers cleanly after Esc");
+            ed->syncQwertyKeys([](int) { return false; }, juce::ModifierKeys());
+            pumpAudio(proc, 2, 256);
+
+            // Cmd+C triggers zero notes.
+            ed->syncQwertyKeys([](int c) { return c == 'C'; }, juce::ModifierKeys::commandModifier);
+            pumpAudio(proc, 2, 256);
+            check(proc.heldNotesLo() == 0 && proc.heldNotesHi() == 0, "Cmd+C triggers zero QWERTY notes");
+
+            // Releasing 'Q' while Cmd is held STILL releases MIDI 60!
+            ed->syncQwertyKeys([](int c) { return c == 'Q'; }, juce::ModifierKeys());
+            pumpAudio(proc, 2, 256);
+            check(isBitSet(60, proc.heldNotesLo(), proc.heldNotesHi()), "QWERTY 'Q' held before Cmd release test");
+            ed->syncQwertyKeys([](int) { return false; }, juce::ModifierKeys::commandModifier);
+            pumpAudio(proc, 2, 256);
+            check(!isBitSet(60, proc.heldNotesLo(), proc.heldNotesHi()),
+                  "Releasing 'Q' while Cmd is held still releases MIDI 60");
+
+            // Destroying editor while 'E' held releases MIDI 64.
+            {
+                auto tmpEd = std::make_unique<OpenAMAtc1Editor>(proc);
+                tmpEd->syncQwertyKeys([](int c) { return c == 'E'; }, juce::ModifierKeys());
+                pumpAudio(proc, 2, 256);
+                check(isBitSet(64, proc.heldNotesLo(), proc.heldNotesHi()), "QWERTY 'E' holds MIDI 64");
+                tmpEd.reset();
+                pumpAudio(proc, 2, 256);
+                check(!isBitSet(64, proc.heldNotesLo(), proc.heldNotesHi()),
+                      "Destroying editor while QWERTY 'E' held releases MIDI 64");
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Bit-Identical Render Determinism Check
+    // -------------------------------------------------------------------------
+    {
+        proc.uiSelectProgram(0, 6); // Bank 1 #007 Black Bubble
+        ed->panel().setExpanded(true, false);
+        const auto imgA = renderPanelImage(*ed, 1440, 1184, 1.0f);
+        const auto imgB = renderPanelImage(*ed, 1440, 1184, 1.0f);
+        check(imagesBitIdentical(imgA, imgB), "Deterministic UI renders are 100% bit-identical");
+    }
+
+    std::printf("OpenAMATC1Shot UI invariants: %s (%d failures)\n", gFails == 0 ? "PASSED" : "FAILED", gFails);
+}
+
+void renderScreenshots(const juce::File& outDir, const juce::File& tempStorage) {
+    outDir.createDirectory();
+    OpenAMAtc1Processor proc;
+    proc.setTestStorageFolder(tempStorage);
+    proc.prepareToPlay(48000.0, 256);
+
+    auto ed = std::make_unique<OpenAMAtc1Editor>(proc);
+    ed->setDeterministicSnapshotMode(true);
+
+    // 1. Expanded default view (1x = 1440x1184 & 2x = 2880x2368 for crisp crops): Bank 1 #007 Black Bubble (MINI).
+    proc.uiSelectProgram(0, 6);
+    ed->panel().setExpanded(true, false);
+    const auto preview1x = renderPanelImage(*ed, 1440, 1184, 1.0f);
+    savePng(preview1x, outDir.getChildFile("preview.png"));
+    savePng(renderPanelImage(*ed, 1440, 1184, 2.0f), outDir.getChildFile("preview_2x.png"));
+
+    // 2. 0.75x scale view (1080x888).
+    savePng(renderPanelImage(*ed, 1080, 888, 1.0f), outDir.getChildFile("scale_075.png"));
+
+    // 3. Compact 3-deck view (1440x684).
+    ed->panel().setExpanded(false, false);
+    savePng(renderPanelImage(*ed, 1440, 684, 1.0f), outDir.getChildFile("compact.png"));
+
+    // 4. Lit performance state (expanded, SEM active in BP mode, Mod Wheel 0.72, active notes C3+E3+G3, live DSP scope & meter).
+    ed->panel().setExpanded(true, false);
+    proc.uiSelectProgram(1, 0); // Bank 2 SEM
+    proc.uiSetParam(atc1::ParamId::CartridgeType, 1);
+    proc.uiSetParam(atc1::ParamId::SemFilterMode, 1); // BP
+    proc.uiSetModWheel(0.72f);
+    proc.uiNoteOn(48, 110);
+    proc.uiNoteOn(52, 105);
+    proc.uiNoteOn(55, 100);
+    pumpAudio(proc, 8, 256);
+    ed->setDeterministicSnapshotMode(false);
+    savePng(renderPanelImage(*ed, 1440, 1184, 1.0f), outDir.getChildFile("lit.png"));
+    ed->setDeterministicSnapshotMode(true);
+    proc.uiPanic();
+    proc.uiSetModWheel(0.0f);
+    pumpAudio(proc, 2, 256);
+
+    // 5. All 4 Cartridge views (compact 3-deck showing each cartridge seated & active).
+    ed->panel().setExpanded(false, false);
+    const char* cartNames[4] = { "cart_mini.png", "cart_sem.png", "cart_303.png", "cart_2600.png" };
+    for (int c = 0; c < 4; ++c) {
+        proc.uiSelectProgram(c, 0);
+        proc.uiSetParam(atc1::ParamId::CartridgeType, c);
+        if (c == 2) proc.uiSetParam(atc1::ParamId::Accent303, 96);
+        savePng(renderPanelImage(*ed, 1440, 684, 1.0f), outDir.getChildFile(cartNames[c]));
+    }
+
+    std::printf("Rendered screenshots to %s\n", outDir.getFullPathName().toRawUTF8());
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    WindowTxtGuard winGuard;
+
+    const auto tempStorage = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                 .getChildFile("openam_atc1_shot_" + juce::String(juce::Time::currentTimeMillis()));
+    tempStorage.createDirectory();
+
+    bool runTests = false;
+    juce::File renderDir;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--test-ui") {
+            runTests = true;
+            continue;
+        }
+        if (arg == "--render" && i + 1 < argc) {
+            renderDir = juce::File::getCurrentWorkingDirectory().getChildFile(argv[++i]);
+        }
+    }
+    if (!runTests && renderDir == juce::File{}) {
+        runTests = true;
+    }
+
+    if (runTests) {
+        runAllUiInvariants(tempStorage);
+    }
+    if (renderDir != juce::File{}) {
+        renderScreenshots(renderDir, tempStorage);
+    }
+
+    tempStorage.deleteRecursively();
+    return gFails == 0 ? 0 : 1;
+}

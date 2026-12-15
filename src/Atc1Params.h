@@ -129,6 +129,18 @@ enum class GroupId : uint8_t {
     Count
 };
 
+inline constexpr size_t kGroupCount = static_cast<size_t>(GroupId::Count);
+
+inline const char* groupName(GroupId g) {
+    static constexpr const char* kNames[kGroupCount] = {
+        "VCO 1", "VCO 2", "Mixer & X-Mod", "Cartridge & VCF",
+        "ENV 1 (VCF)", "ENV 2 (VCA)", "ENV 3 (MOD)",
+        "LFO 1 & 2", "Mod, Bend & Glide", "Global & SysEx"
+    };
+    const size_t i = static_cast<size_t>(g);
+    return i < kGroupCount ? kNames[i] : "Global";
+}
+
 enum class ControlKind : uint8_t {
     Knob = 0,
     Toggle,
@@ -358,6 +370,15 @@ inline const std::array<ParamSpec, kParamCount>& allParams() {
 
 inline const ParamSpec& spec(ParamId id) {
     return allParams()[static_cast<size_t>(id)];
+}
+
+inline int findParamByApvtsId(const char* apvtsId) {
+    if (apvtsId == nullptr) return -1;
+    const auto& all = allParams();
+    for (size_t i = 0; i < kParamCount; ++i) {
+        if (std::string(all[i].apvtsId) == apvtsId) return static_cast<int>(i);
+    }
+    return -1;
 }
 
 inline int clampParam(const ParamSpec& s, int val) {

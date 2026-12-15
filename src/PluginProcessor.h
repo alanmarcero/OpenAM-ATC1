@@ -1,0 +1,233 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (C) 2026 Alan Marcero (OpenAM-ATC1) */
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+
+#include "Atc1Params.h"
+#include "Atc1Engine.h"
+#include "Atc1Sysex.h"
+#include "suite/MidiCcMapping.h"
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+class OpenAMAtc1Processor final : public juce::AudioProcessor,
+                                  private juce::AudioProcessorValueTreeState::Listener {
+public:
+    static constexpr int kFactoryBankCount = 4;
+    static constexpr int kUserBankIndex = 4;
+    static constexpr int kTotalBanks = 5;
+    static constexpr int kScopePoints = 128;
+
+    struct UiSnapshot {
+        std::array<int, atc1::kParamCount> params{};
+        float masterGain = 0.90f;
+        int activeBank = 0;
+        int activeSlot = 0;
+        int bankPatchCount = 128;
+        juce::String bankName;
+        juce::String patchName;
+        int selectedPad = atc1::PadVcfFreq;
+        int selectedSubPress = 0;
+        atc1::ParamId activeEditParam = atc1::ParamId::VcfCutoff;
+        bool holdExitBank = false;
+        bool saveArmed = false;
+        bool compareActive = false;
+        float pitchBend = 0.0f;
+        float modWheel = 0.0f;
+        uint64_t heldNotesLo = 0;
+        uint64_t heldNotesHi = 0;
+        float peakL = 0.0f;
+        float peakR = 0.0f;
+        bool midiLedLit = false;
+        bool isLearningCc = false;
+        juce::String learningParamId;
+        bool editorExpanded = true;
+        uint32_t stateRevision = 0;
+        uint32_t ccRevision = 0;
+        std::array<float, kScopePoints> scope{};
+
+        int paramValue(atc1::ParamId id) const {
+            return params[static_cast<size_t>(id)];
+        }
+    };
+
+    OpenAMAtc1Processor();
+    ~OpenAMAtc1Processor() override;
+
+    void prepareToPlay(double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override;
+    bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
+    void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) override;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return "OpenAM-ATC1"; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return true; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 2.5; }
+
+    int getNumPrograms() override;
+    int getCurrentProgram() override;
+    void setCurrentProgram(int index) override;
+    const juce::String getProgramName(int index) override;
+    void changeProgramName(int, const juce::String&) override {}
+
+    void getStateInformation(juce::MemoryBlock& destData) override;
+    void setStateInformation(const void* data, int sizeInBytes) override;
+
+    // Thread-safe UI interaction API.
+    UiSnapshot getUiSnapshot() const;
+
+    void uiSetParam(atc1::ParamId id, int rawValue);
+    void uiPressPad(int padIndex);
+    void uiSetHoldExitBank(bool held);
+    void uiStepEncoder(int deltaSteps);
+    void uiSelectProgram(int bankIndex, int slotIndex);
+    void uiStepProgram(int delta);
+    void uiSelectBank(int bankIndex);
+    void uiNoteOn(int midiNote, int velocity = 105);
+    void uiNoteOff(int midiNote);
+    void uiSetPitchWheel14(int raw0to16383);
+    void uiSetPitchBend(float bipolarMinus1To1);
+    void uiSetModWheelCc1(int val0to127);
+    void uiSetModWheel(float norm0To1);
+    void uiPanic();
+    void uiResetAllControllers();
+    void uiRandomizePatch(uint32_t seed);
+    void uiInitPatch();
+
+    // Bank & patch browsing.
+    int getBankPatchCount(int bankIndex) const;
+    juce::String getBankName(int bankIndex) const;
+    juce::String getPatchName(int bankIndex, int slotIndex) const;
+    bool saveCurrentToUserBank(const juce::String& name);
+    bool importSysexOrMidiFiles(const juce::Array<juce::File>& files, juce::String& outSummary);
+    bool exportCurrentPatchSysex(const juce::File& file, juce::String& outCaveat);
+    bool exportCurrentBankSysex(const juce::File& file, juce::String& outCaveat);
+    bool hasHardwareSysexCaveats(juce::String& outNote) const;
+    void reloadUserBank();
+
+    // Test & storage hooks (overridable in headless tests so ~/Documents is never touched).
+    juce::File getStorageFolder() const;
+    void setTestStorageFolder(const juce::File& folder);
+    bool loadSysexBytes(const uint8_t* data, size_t len, bool respectLocks = true);
+    void flushDirtyApvtsToPatch();
+
+    // Editor geometry persistence.
+    bool isEditorExpanded() const { return editorExpanded_.load(std::memory_order_relaxed); }
+    void setEditorExpanded(bool expanded);
+    double getSavedUiScale() const { return uiScale_.load(std::memory_order_relaxed); }
+    void setSavedUiScale(double scale) { uiScale_.store(scale, std::memory_order_relaxed); }
+
+    juce::AudioProcessorValueTreeState& apvts() { return apvts_; }
+    MidiCcMapping& midiCc() { return midiCc_; }
+    const MidiCcMapping& midiCc() const { return midiCc_; }
+
+    // Atomic telemetry accessors for tests and UI.
+    float pitchBendNow() const { return pitchBendNow_.load(std::memory_order_relaxed); }
+    float modWheelNow() const { return modWheelNow_.load(std::memory_order_relaxed); }
+    uint64_t heldNotesLo() const { return heldNotesLo_.load(std::memory_order_relaxed); }
+    uint64_t heldNotesHi() const { return heldNotesHi_.load(std::memory_order_relaxed); }
+
+private:
+    enum class CmdKind : uint8_t {
+        Param = 0,
+        NoteOn,
+        NoteOff,
+        PitchWheel14,
+        ModWheelCc1,
+        Panic,
+        ResetAllControllers,
+        SendBankSysex
+    };
+
+    struct UiCommand {
+        CmdKind kind = CmdKind::Param;
+        int arg1 = 0;
+        int arg2 = 0;
+    };
+
+    static juce::AudioProcessorValueTreeState::ParameterLayout createParamLayout();
+    void parameterChanged(const juce::String& parameterID, float newValue) override;
+
+    void loadEmbeddedFactoryBanks();
+    void seedNativeCcMappings();
+    void pushCommand(UiCommand cmd);
+    void drainUiCommands(juce::MidiBuffer& midiOut);
+    void handleMidiMessage(const juce::MidiMessage& msg);
+    void syncEffectiveParamsToEngine();
+    void applyPatchToState(const atc1::Patch& patch, int bankIndex, int slotIndex,
+                           const juce::String& name, bool respectLocks, bool resetEnvs);
+    void enqueueAudioPatch(const atc1::Patch& patch, bool resetEnvs);
+    bool isGlobalParam(atc1::ParamId id) const;
+
+    juce::AudioProcessorValueTreeState apvts_;
+    MidiCcMapping midiCc_;
+
+    std::array<std::atomic<float>*, atc1::kParamCount> rawParams_{};
+    std::array<int, atc1::kParamCount> lastAudioParams_{};
+    std::atomic<float>* masterGainParam_ = nullptr;
+
+    // Pure C++17 synth engine (audio thread owned after prepareToPlay).
+    atc1::Atc1Engine engine_;
+    std::vector<float> extInScratch_;
+    double sampleRate_ = 48000.0;
+    int pendingBankSelect_ = 0;
+    int modWheelMsb_ = 0;
+    int modWheelLsb_ = 0;
+
+    // Lock-free SPSC command ring (UI thread -> audio thread).
+    static constexpr int kCmdRingCapacity = 256;
+    juce::AbstractFifo cmdFifo_{ kCmdRingCapacity };
+    std::array<UiCommand, kCmdRingCapacity> cmdBuffer_{};
+
+    // Non-blocking SpinLock handoff for full patch swaps into audio thread.
+    juce::SpinLock pendingPatchLock_;
+    atc1::Patch pendingPatch_{};
+    bool pendingResetEnvs_ = false;
+    std::atomic<bool> hasPendingPatch_{ false };
+
+    // Immutable 4x128 embedded factory banks + user bank protected by bankMutex_ (UI/state thread only).
+    std::array<std::array<atc1::Patch, atc1::kBankPatchCount>, kFactoryBankCount> factoryBanks_{};
+    mutable juce::CriticalSection bankMutex_;
+    std::vector<atc1::Patch> userBank_;
+    atc1::Patch currentPatch_{};
+    juce::String currentPatchName_{ "Init Patch" };
+    juce::File testStorageFolder_;
+
+    // UI front-panel state (message thread).
+    std::atomic<int> activeBank_{ 0 };
+    std::atomic<int> activeSlot_{ 0 };
+    std::atomic<int> selectedPad_{ atc1::PadVcfFreq };
+    std::atomic<int> selectedSubPress_{ 0 };
+    std::atomic<int> activeEditParam_{ static_cast<int>(atc1::ParamId::VcfCutoff) };
+    std::atomic<bool> holdExitBank_{ false };
+    std::atomic<bool> saveArmed_{ false };
+    std::atomic<bool> compareActive_{ false };
+    atc1::Patch compareBackup_{};
+    std::atomic<bool> editorExpanded_{ true };
+    std::atomic<double> uiScale_{ 1.0 };
+    std::atomic<uint32_t> stateRevision_{ 0 };
+    std::atomic<bool> pushingProgram_{ false };
+
+    // Atomic audio-thread -> UI telemetry.
+    std::atomic<float> pitchBendNow_{ 0.0f };
+    std::atomic<float> modWheelNow_{ 0.0f };
+    std::atomic<uint64_t> heldNotesLo_{ 0 };
+    std::atomic<uint64_t> heldNotesHi_{ 0 };
+    std::atomic<float> peakL_{ 0.0f };
+    std::atomic<float> peakR_{ 0.0f };
+    std::atomic<int> midiLedCountdown_{ 0 };
+    std::atomic<int> audioProgramChangePending_{ -1 };
+    std::atomic<int> audioBankChangePending_{ 0 };
+    std::array<std::atomic<float>, kScopePoints> scopeAtomic_{};
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenAMAtc1Processor)
+};

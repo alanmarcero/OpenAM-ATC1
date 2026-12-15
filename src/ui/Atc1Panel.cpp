@@ -1,0 +1,1810 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (C) 2026 Alan Marcero (OpenAM-ATC1) */
+#include "Atc1Panel.h"
+#include "../suite/PanelDialog.h"
+#include "../suite/PatchFolderIO.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace atc1ui {
+
+namespace {
+
+constexpr float kTopBarH = 44.0f;
+constexpr float kFaceY = 44.0f;
+constexpr float kFaceH = 256.0f;
+constexpr float kCartY = 300.0f;
+constexpr float kCartH = 140.0f;
+constexpr float kKeyDeckY = 440.0f;
+constexpr float kKeyDeckH = 244.0f;
+
+// Map measured 2U hardware mm (482.6 x 88.9 mm) directly onto 1440 x 256 logical px.
+float mmToX(float mm) { return mm * (Atc1Panel::kLogicalW / 482.6f); }
+float mmToY(float mm) { return kFaceY + mm * (kFaceH / 88.9f); }
+float mmToW(float mm) { return mm * (Atc1Panel::kLogicalW / 482.6f); }
+float mmToH(float mm) { return mm * (kFaceH / 88.9f); }
+
+// Clean 25-key 1:1 QWERTY piano map (C3..C5, MIDI 48..72). Explicitly excludes ','.
+struct QwertyEntry {
+    int keyCode;
+    int midiNote;
+};
+
+constexpr std::array<QwertyEntry, 25> kQwertyMap = {{
+    { 'Z', 48 }, { 'S', 49 }, { 'X', 50 }, { 'D', 51 }, { 'C', 52 }, { 'V', 53 },
+    { 'G', 54 }, { 'B', 55 }, { 'H', 56 }, { 'N', 57 }, { 'J', 58 }, { 'M', 59 },
+    { 'Q', 60 }, { '2', 61 }, { 'W', 62 }, { '3', 63 }, { 'E', 64 }, { 'R', 65 },
+    { '5', 66 }, { 'T', 67 }, { '6', 68 }, { 'Y', 69 }, { '7', 70 }, { 'U', 71 },
+    { 'I', 72 }
+}};
+
+// Authentic piano black-key asymmetrical horizontal offsets (OpenAM-SP pattern).
+constexpr float kBlackShift[12] = {
+    0.0f, -0.06f, 0.0f, +0.06f, 0.0f, 0.0f, -0.08f, 0.0f, 0.0f, 0.0f, +0.08f, 0.0f
+};
+
+bool isBlackNote(int midiNote) {
+    const int pc = ((midiNote % 12) + 12) % 12;
+    return pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
+}
+
+bool isNoteHeldInMask(int midiNote, uint64_t lo, uint64_t hi) {
+    if (midiNote >= 0 && midiNote < 64) return (lo & (uint64_t(1) << midiNote)) != 0;
+    if (midiNote >= 64 && midiNote < 128) return (hi & (uint64_t(1) << (midiNote - 64))) != 0;
+    return false;
+}
+
+} // namespace
+
+Atc1Panel::Atc1Panel(OpenAMAtc1Processor& processor,
+                     std::function<void(bool)> onExpandedChanged)
+    : processor_(processor),
+      onExpandedChanged_(std::move(onExpandedChanged)) {
+    setLookAndFeel(&popupLook_);
+    setWantsKeyboardFocus(true);
+    expanded_ = processor_.isEditorExpanded();
+    grainTile_ = makeAnodizedGrainTile(128, 0x5E0A7C1LL);
+    buildGeometry();
+    refreshSnapshot();
+    startTimerHz(30);
+}
+
+Atc1Panel::~Atc1Panel() {
+    stopTimer();
+    releaseAllPerformanceInputs();
+    endActiveParamGesture();
+    juce::PopupMenu::dismissAllActiveMenus();
+    setLookAndFeel(nullptr);
+}
+
+void Atc1Panel::setExpanded(bool expanded, bool notifyParent) {
+    if (expanded_ == expanded) return;
+    endActiveParamGesture();
+    dragMode_ = DragMode::None;
+    dragEditorSlot_ = -1;
+    expanded_ = expanded;
+    processor_.setEditorExpanded(expanded);
+    cachedBgScaleKey_ = -1;
+    if (notifyParent && onExpandedChanged_) {
+        onExpandedChanged_(expanded);
+    }
+    repaint();
+}
+
+void Atc1Panel::buildGeometry() {
+    // Top slim utility bar (y = 0..44).
+    bankBtnRect_      = { 154.0f, 8.0f, 162.0f, 28.0f };
+    prevBtnRect_      = { 322.0f, 8.0f, 28.0f, 28.0f };
+    patchBannerRect_  = { 354.0f, 8.0f, 304.0f, 28.0f };
+    nextBtnRect_      = { 662.0f, 8.0f, 28.0f, 28.0f };
+    importBtnRect_    = { 736.0f, 8.0f, 96.0f, 28.0f };
+    saveBtnRect_      = { 838.0f, 8.0f, 92.0f, 28.0f };
+    panicBtnRect_     = { 936.0f, 8.0f, 94.0f, 28.0f };
+    editorToggleRect_ = { 1038.0f, 8.0f, 102.0f, 28.0f };
+    masterGainRect_   = { 1152.0f, 4.0f, 88.0f, 36.0f };
+    meterRect_        = { 1252.0f, 10.0f, 170.0f, 24.0f };
+
+    // Deck 1: 2U Faceplate geometry strictly from agent-backups/openam-atc1-ui/face_map.json
+    // (row centers lifted 1.6 mm so bottom bezel wordmarks & edit/comp/chn breathe cleanly).
+    ledBezelRect_ = {
+        mmToX(194.25f - 19.3f), mmToY(20.0f - 6.5f),
+        mmToW(38.6f), mmToH(13.0f)
+    };
+    const float encD = mmToW(28.4f);
+    encoderRect_ = {
+        mmToX(194.25f) - encD * 0.5f, mmToY(44.2f) - encD * 0.5f,
+        encD, encD
+    };
+
+    struct PadDef {
+        float cxMm;
+        float cyMm;
+        const char* label;
+        atc1::SectionId sec;
+        int waveIcon;
+    };
+    static constexpr float kRowY[3] = { 24.8f, 48.6f, 72.2f };
+    static constexpr PadDef kPadDefs[atc1::kNumFrontPads] = {
+        // MIDI-KYBD (0..8)
+        {  40.5f, kRowY[0], "m.tune",     atc1::SectionId::Orange,    -1 },
+        {  63.3f, kRowY[0], "volume",     atc1::SectionId::Blue,      -1 },
+        {  86.1f, kRowY[0], "glide",      atc1::SectionId::Orange,    -1 },
+        {  40.5f, kRowY[1], "dynamics",   atc1::SectionId::CoralRed,  -1 },
+        {  63.3f, kRowY[1], "mod whl",    atc1::SectionId::CoralRed,  -1 },
+        {  86.1f, kRowY[1], "midi clk",   atc1::SectionId::CoralRed,  -1 },
+        {  40.5f, kRowY[2], "pressure",   atc1::SectionId::CoralRed,  -1 },
+        {  63.3f, kRowY[2], "bender",     atc1::SectionId::CoralRed,  -1 },
+        {  86.1f, kRowY[2], "m.trig",     atc1::SectionId::CoralRed,  -1 },
+        // MODULATION (9..17)
+        { 111.6f, kRowY[0], "rate",       atc1::SectionId::Yellow,    -1 },
+        { 134.4f, kRowY[0], "depth",      atc1::SectionId::Yellow,    -1 },
+        { 157.2f, kRowY[0], "target",     atc1::SectionId::Yellow,    -1 },
+        { 111.6f, kRowY[1], "rate",       atc1::SectionId::Yellow,    -1 },
+        { 134.4f, kRowY[1], "depth",      atc1::SectionId::Yellow,    -1 },
+        { 157.2f, kRowY[1], "target",     atc1::SectionId::Yellow,    -1 },
+        { 111.6f, kRowY[2], "x mod",      atc1::SectionId::Yellow,    -1 },
+        { 134.4f, kRowY[2], "x amnt",     atc1::SectionId::Yellow,    -1 },
+        { 157.2f, kRowY[2], "wave 1/2",   atc1::SectionId::Yellow,    -1 },
+        // PROGRAM (18..19)
+        { 182.9f, kRowY[2], "exit/bank",  atc1::SectionId::CoralRed,  -1 },
+        { 205.7f, kRowY[2], "save",       atc1::SectionId::CoralRed,  -1 },
+        // OSCILLATORS (20..31)
+        { 231.2f, kRowY[0], "",           atc1::SectionId::Orange,     0 },
+        { 254.0f, kRowY[0], "",           atc1::SectionId::Orange,     1 },
+        { 276.8f, kRowY[0], "",           atc1::SectionId::Orange,     2 },
+        { 299.6f, kRowY[0], "frequency",  atc1::SectionId::Orange,    -1 },
+        { 231.2f, kRowY[1], "",           atc1::SectionId::Orange,     0 },
+        { 254.0f, kRowY[1], "",           atc1::SectionId::Orange,     1 },
+        { 276.8f, kRowY[1], "",           atc1::SectionId::Orange,     2 },
+        { 299.6f, kRowY[1], "freq/tune",  atc1::SectionId::Orange,    -1 },
+        { 231.2f, kRowY[2], "mix 1",      atc1::SectionId::Blue,      -1 },
+        { 254.0f, kRowY[2], "mix 2",      atc1::SectionId::Blue,      -1 },
+        { 276.8f, kRowY[2], "noise",      atc1::SectionId::Blue,      -1 },
+        { 299.6f, kRowY[2], "mode 2",     atc1::SectionId::CoralRed,  -1 },
+        // FILTER (32..37)
+        { 325.4f, kRowY[0], "frequency",  atc1::SectionId::Blue,      -1 },
+        { 348.2f, kRowY[0], "resonance",  atc1::SectionId::Blue,      -1 },
+        { 325.4f, kRowY[1], "track",      atc1::SectionId::Blue,      -1 },
+        { 348.2f, kRowY[1], "invert",     atc1::SectionId::CoralRed,  -1 },
+        { 325.4f, kRowY[2], "env 1 amnt", atc1::SectionId::SageGreen, -1 },
+        { 348.2f, kRowY[2], "env 3 amnt", atc1::SectionId::SageGreen, -1 },
+        // ENVELOPES (38..49)
+        { 373.8f, kRowY[0], "attack",     atc1::SectionId::SageGreen, -1 },
+        { 396.6f, kRowY[0], "decay",      atc1::SectionId::SageGreen, -1 },
+        { 419.4f, kRowY[0], "sustain",    atc1::SectionId::SageGreen, -1 },
+        { 442.2f, kRowY[0], "release",    atc1::SectionId::SageGreen, -1 },
+        { 373.8f, kRowY[1], "attack",     atc1::SectionId::SageGreen, -1 },
+        { 396.6f, kRowY[1], "decay",      atc1::SectionId::SageGreen, -1 },
+        { 419.4f, kRowY[1], "sustain",    atc1::SectionId::SageGreen, -1 },
+        { 442.2f, kRowY[1], "release",    atc1::SectionId::SageGreen, -1 },
+        { 373.8f, kRowY[2], "attack",     atc1::SectionId::SageGreen, -1 },
+        { 396.6f, kRowY[2], "decay/rel",  atc1::SectionId::SageGreen, -1 },
+        { 419.4f, kRowY[2], "sustain",    atc1::SectionId::SageGreen, -1 },
+        { 442.2f, kRowY[2], "target",     atc1::SectionId::CoralRed,  -1 }
+    };
+
+    const float padW = mmToW(14.8f);
+    const float padH = mmToH(14.0f);
+    for (int i = 0; i < atc1::kNumFrontPads; ++i) {
+        const auto& d = kPadDefs[i];
+        pads_[static_cast<size_t>(i)] = {
+            juce::Rectangle<float>(mmToX(d.cxMm) - padW * 0.5f, mmToY(d.cyMm) - padH * 0.5f, padW, padH),
+            d.label,
+            d.sec,
+            d.waveIcon
+        };
+    }
+
+    // Deck 2: 1U Visual 4-Cartridge Switcher Bay (y = 300..440).
+    cartSlotRects_[0] = {  86.0f, kCartY + 12.0f, 260.0f, 76.0f };
+    cartSlotRects_[1] = { 358.0f, kCartY + 12.0f, 260.0f, 76.0f };
+    cartSlotRects_[2] = { 822.0f, kCartY + 12.0f, 260.0f, 76.0f };
+    cartSlotRects_[3] = { 1094.0f, kCartY + 12.0f, 260.0f, 76.0f };
+    semModBarRect_    = { 358.0f, kCartY + 96.0f, 260.0f, 32.0f };
+    accent303BarRect_ = { 822.0f, kCartY + 96.0f, 260.0f, 32.0f };
+    scopeRect_        = { 634.0f, kCartY + 96.0f, 172.0f, 32.0f };
+
+    // Deck 3: Keyboard & Wheels Deck (y = 440..684).
+    wheelBayRect_   = { 44.0f, kKeyDeckY + 12.0f, 176.0f, 220.0f };
+    pitchWheelRect_ = { 52.0f, kKeyDeckY + 20.0f, 78.0f, 204.0f };
+    modWheelRect_   = { 134.0f, kKeyDeckY + 20.0f, 78.0f, 204.0f };
+    keybedRect_     = { 230.0f, kKeyDeckY + 16.0f, 1164.0f, 214.0f };
+
+    // Build 49-key (C2..C6) keybed geometry cleanly from kLowNote..kHighNote.
+    whiteKeys_.clear();
+    blackKeys_.clear();
+    const auto keysInner = keybedRect_.reduced(4.0f, 0.0f).withTrimmedTop(10.0f).withTrimmedBottom(4.0f);
+    const float whiteW = keysInner.getWidth() / static_cast<float>(kNumWhiteKeys);
+    const float blackW = whiteW * 0.62f;
+    const float blackH = keysInner.getHeight() * 0.61f;
+
+    int whiteIdx = 0;
+    for (int note = kLowNote; note <= kHighNote; ++note) {
+        if (!isBlackNote(note)) {
+            whiteKeys_.push_back({
+                note,
+                false,
+                juce::Rectangle<float>(
+                    keysInner.getX() + static_cast<float>(whiteIdx) * whiteW,
+                    keysInner.getY(),
+                    whiteW,
+                    keysInner.getHeight())
+            });
+            ++whiteIdx;
+            continue;
+        }
+        const int pc = ((note % 12) + 12) % 12;
+        const float seamX = keysInner.getX() + static_cast<float>(whiteIdx) * whiteW;
+        const float bx = seamX - blackW * 0.5f + kBlackShift[pc] * whiteW;
+        blackKeys_.push_back({
+            note,
+            true,
+            juce::Rectangle<float>(bx, keysInner.getY(), blackW, blackH)
+        });
+    }
+}
+
+float Atc1Panel::uiScale() const {
+    return std::max(0.1f, static_cast<float>(getWidth()) / kLogicalW);
+}
+
+juce::Point<float> Atc1Panel::toLogical(juce::Point<float> p) const {
+    const float inv = 1.0f / uiScale();
+    return { p.x * inv, p.y * inv };
+}
+
+juce::Point<float> Atc1Panel::logicalToComponent(juce::Point<float> logicalPt) const {
+    const float s = uiScale();
+    return { logicalPt.x * s, logicalPt.y * s };
+}
+
+juce::Rectangle<int> Atc1Panel::logicalToScreenRect(juce::Rectangle<float> logicalRect) const {
+    const float s = uiScale();
+    const juce::Rectangle<int> localRect(
+        juce::roundToInt(logicalRect.getX() * s),
+        juce::roundToInt(logicalRect.getY() * s),
+        std::max(1, juce::roundToInt(logicalRect.getWidth() * s)),
+        std::max(1, juce::roundToInt(logicalRect.getHeight() * s)));
+    return localAreaToGlobal(localRect);
+}
+
+bool Atc1Panel::isMenuTrigger(const juce::MouseEvent& e) {
+    return e.mods.isPopupMenu() || e.mods.isAltDown();
+}
+
+juce::Rectangle<float> Atc1Panel::cartridgeSlotBounds(int index) const {
+    return cartSlotRects_[static_cast<size_t>(std::clamp(index, 0, 3))];
+}
+
+juce::Rectangle<float> Atc1Panel::padBounds(int padIndex) const {
+    return pads_[static_cast<size_t>(std::clamp(padIndex, 0, atc1::kNumFrontPads - 1))].rect;
+}
+
+juce::Rectangle<float> Atc1Panel::keyBoundsForMidi(int midiNote) const {
+    for (const auto& k : blackKeys_) {
+        if (k.midiNote == midiNote) return k.rect;
+    }
+    for (const auto& k : whiteKeys_) {
+        if (k.midiNote == midiNote) return k.rect;
+    }
+    return {};
+}
+
+void Atc1Panel::ensureStaticBg(float physScale) {
+    const int scaleKey = std::clamp(juce::roundToInt(physScale * 100.0f), 50, 400);
+    if (cachedBg_.isValid() && cachedBgScaleKey_ == scaleKey && cachedBgExpanded_ == expanded_) {
+        return;
+    }
+
+    const float s = static_cast<float>(scaleKey) * 0.01f;
+    const int imgW = std::max(1, juce::roundToInt(kLogicalW * s));
+    const int imgH = std::max(1, juce::roundToInt(logicalHeight() * s));
+    cachedBg_ = juce::Image(juce::Image::ARGB, imgW, imgH, true);
+    juce::Graphics bg(cachedBg_);
+    bg.addTransform(juce::AffineTransform::scale(s));
+    paintStaticLayer(bg);
+
+    cachedBgScaleKey_ = scaleKey;
+    cachedBgExpanded_ = expanded_;
+}
+
+void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
+    const float totalH = logicalHeight();
+
+    // Tiled fixed-seed anodized charcoal powder-coat background (zero runtime allocations in paint()).
+    g.setTiledImageFill(grainTile_, 0, 0, 1.0f);
+    g.fillRect(0.0f, 0.0f, kLogicalW, totalH);
+
+    // Subtle top-left studio lighting wash across the entire stack.
+    juce::ColourGradient studioWash(
+        juce::Colour(0x16ffffff), 0.0f, 0.0f,
+        juce::Colour(0x28000000), kLogicalW, totalH, false);
+    g.setGradientFill(studioWash);
+    g.fillRect(0.0f, 0.0f, kLogicalW, totalH);
+
+    // =========================================================================
+    // TOP UTILITY BAR CHROME (y = 0..44)
+    // =========================================================================
+    juce::ColourGradient barGrad(
+        juce::Colour(0xff1e2129), 0.0f, 0.0f,
+        juce::Colour(0xff111318), 0.0f, kTopBarH, false);
+    g.setGradientFill(barGrad);
+    g.fillRect(0.0f, 0.0f, kLogicalW, kTopBarH);
+    g.setColour(juce::Colour(kColSeamDark));
+    g.fillRect(0.0f, kTopBarH - 1.5f, kLogicalW, 1.5f);
+
+    // OpenAM-ATC1 top-left badge.
+    const juce::Rectangle<float> badge(14.0f, 8.0f, 132.0f, 28.0f);
+    g.setColour(juce::Colour(0xff0d0f13));
+    g.fillRoundedRectangle(badge, 4.0f);
+    g.setColour(juce::Colour(kColWordmarkBlue).withAlpha(0.75f));
+    g.drawRoundedRectangle(badge, 4.0f, 1.1f);
+    g.setColour(juce::Colour(kColInkLight));
+    g.setFont(fontHeader(14.0f));
+    g.drawText("OpenAM-ATC1", badge, juce::Justification::centred, false);
+
+    // =========================================================================
+    // DECK 1: 2U BLACK CLASSIC ATC-1 FACEPLATE STATIC ARTWORK (y = 44..300)
+    // =========================================================================
+    const float earW = mmToW(27.8f);
+    g.setColour(juce::Colour(kColRackEar));
+    g.fillRect(0.0f, kFaceY, earW, kFaceH);
+    g.fillRect(kLogicalW - earW, kFaceY, earW, kFaceH);
+    g.setColour(juce::Colour(0x1effffff));
+    g.drawLine(earW, kFaceY, earW, kFaceY + kFaceH, 1.0f);
+    g.drawLine(kLogicalW - earW, kFaceY, kLogicalW - earW, kFaceY + kFaceH, 1.0f);
+
+    // Rack ears: milled oval slots + subtly varied recessed Phillips rack screws.
+    const float slotW = mmToW(10.2f);
+    const float slotH = mmToH(6.4f);
+    const float slotXs[2] = { mmToX(12.0f), mmToX(470.6f) };
+    const float slotYs[2] = { mmToY(15.8f), mmToY(73.1f) };
+    for (float sx : slotXs) {
+        for (float sy : slotYs) {
+            drawRackSlot(g, { sx - slotW * 0.5f, sy - slotH * 0.5f, slotW, slotH });
+        }
+    }
+    drawRackScrew(g, mmToX(21.5f), mmToY(44.45f), 6.2f, 0.25f);
+    drawRackScrew(g, mmToX(461.1f), mmToY(44.45f), 6.2f, 0.92f);
+
+    // Crisp white hairline outer membrane frame & 6 vertical section dividers.
+    const float mx0 = mmToX(27.8f);
+    const float mx1 = mmToX(454.8f);
+    const float my0 = mmToY(3.4f);
+    const float my1 = mmToY(85.6f);
+    g.setColour(juce::Colour(kColHairline).withAlpha(0.92f));
+    g.drawRect(mx0, my0, mx1 - mx0, my1 - my0, 1.35f);
+
+    const float divMm[5] = { 98.9f, 170.0f, 218.5f, 312.7f, 361.0f };
+    for (float dx : divMm) {
+        g.drawLine(mmToX(dx), my0, mmToX(dx), my1, 1.25f);
+    }
+
+    // 6 Section Headers cleanly centered at the top of each section.
+    struct SecHdr {
+        float x0Mm;
+        float x1Mm;
+        const char* title;
+    };
+    const SecHdr hdrs[6] = {
+        {  27.8f,  98.9f, "MIDI-KYBD" },
+        {  98.9f, 170.0f, "MODULATION" },
+        { 170.0f, 218.5f, "PROGRAM" },
+        { 218.5f, 312.7f, "OSCILLATORS" },
+        { 312.7f, 361.0f, "FILTER" },
+        { 361.0f, 454.8f, "ENVELOPES" }
+    };
+    g.setFont(fontHeader(12.8f));
+    for (const auto& h : hdrs) {
+        g.setColour(juce::Colour(kColInkLight));
+        g.drawText(h.title,
+                   juce::Rectangle<float>(mmToX(h.x0Mm), my0 + 2.0f, mmToW(h.x1Mm - h.x0Mm), 15.0f),
+                   juce::Justification::centred, false);
+    }
+
+    // Authentic white silkscreen connecting routing lines & row numbers (with clean numeral knock-outs).
+    g.setColour(juce::Colour(kColHairline).withAlpha(0.75f));
+    // midi clk -> LFO 2 row line (terminates cleanly at divider without crossing numeral '2').
+    g.drawLine(mmToX(93.8f), mmToY(48.6f), mmToX(98.9f), mmToY(48.6f), 1.05f);
+    // env 3 amnt -> ENVELOPES row 3 line (terminates cleanly at divider without crossing numeral '3').
+    g.drawLine(mmToX(355.8f), mmToY(72.2f), mmToX(361.0f), mmToY(72.2f), 1.05f);
+
+    // edit / comp / chn bracket cleanly flanking text below exit/bank & save (zero strikethrough).
+    const float brY = mmToY(82.4f);
+    g.setColour(juce::Colour(kColHairline).withAlpha(0.65f));
+    g.drawLine(mmToX(175.5f), brY - 2.5f, mmToX(175.5f), brY, 0.9f);
+    g.drawLine(mmToX(175.5f), brY, mmToX(180.5f), brY, 0.9f);
+    g.drawLine(mmToX(208.0f), brY, mmToX(213.0f), brY, 0.9f);
+    g.drawLine(mmToX(213.0f), brY - 2.5f, mmToX(213.0f), brY, 0.9f);
+    g.setFont(fontPad(8.6f));
+    g.setColour(juce::Colour(kColInkLight).withAlpha(0.78f));
+    g.drawText("edit  comp / chn",
+               juce::Rectangle<float>(mmToX(178.0f), brY - 6.0f, mmToW(32.5f), 12.0f),
+               juce::Justification::centred, false);
+
+    // Row index numerals (LFO 1/2, OSC 1/2, ENV 1/2/3).
+    g.setFont(fontHeader(10.5f));
+    g.setColour(juce::Colour(kColInkLight).withAlpha(0.84f));
+    g.drawText("1", juce::Rectangle<float>(mmToX(99.5f), mmToY(22.2f), 12.0f, 14.0f), juce::Justification::centred, false);
+    g.drawText("2", juce::Rectangle<float>(mmToX(99.5f), mmToY(46.0f), 12.0f, 14.0f), juce::Justification::centred, false);
+    g.drawText("1", juce::Rectangle<float>(mmToX(219.2f), mmToY(22.2f), 12.0f, 14.0f), juce::Justification::centred, false);
+    g.drawText("2", juce::Rectangle<float>(mmToX(219.2f), mmToY(46.0f), 12.0f, 14.0f), juce::Justification::centred, false);
+    g.drawText("1", juce::Rectangle<float>(mmToX(361.6f), mmToY(22.2f), 12.0f, 14.0f), juce::Justification::centred, false);
+    g.drawText("2", juce::Rectangle<float>(mmToX(361.6f), mmToY(46.0f), 12.0f, 14.0f), juce::Justification::centred, false);
+    g.drawText("3", juce::Rectangle<float>(mmToX(361.6f), mmToY(69.6f), 12.0f, 14.0f), juce::Justification::centred, false);
+
+    // Bottom-left & bottom-right authentic wordmarks with clean breathing room above lower white border.
+    g.setColour(juce::Colour(kColWordmarkBlue));
+    g.setFont(fontHeader(11.4f));
+    g.drawText(brandLeftText(),
+               juce::Rectangle<float>(mx0 + 7.0f, my1 - 14.5f, 180.0f, 13.0f),
+               juce::Justification::centredLeft, false);
+
+    const juce::Rectangle<float> subBox(mx1 - 118.0f, my1 - 14.0f, 111.0f, 12.0f);
+    g.setColour(juce::Colour(kColInkLight).withAlpha(0.78f));
+    g.drawRect(subBox, 0.85f);
+    g.setFont(fontPad(8.6f));
+    g.drawText(brandSubtitleText(), subBox, juce::Justification::centred, false);
+
+    g.setColour(juce::Colour(kColWordmarkBlue));
+    g.setFont(fontHeader(11.8f));
+    g.drawText(brandRightText(),
+               juce::Rectangle<float>(subBox.getX() - 62.0f, my1 - 14.5f, 56.0f, 13.0f),
+               juce::Justification::centredRight, false);
+
+    // =========================================================================
+    // DECK 2: 1U VISUAL 4-CARTRIDGE SWITCHER BAY STATIC CHROME (y = 300..440)
+    // =========================================================================
+    g.setColour(juce::Colour(kColSeamDark));
+    g.fillRect(0.0f, kCartY, kLogicalW, 2.5f);
+    g.setColour(juce::Colour(kColSeamLight));
+    g.fillRect(0.0f, kCartY + 2.5f, kLogicalW, 1.0f);
+
+    g.setColour(juce::Colour(kColRackEar));
+    g.fillRect(0.0f, kCartY + 3.0f, earW, kCartH - 3.0f);
+    g.fillRect(kLogicalW - earW, kCartY + 3.0f, earW, kCartH - 3.0f);
+    g.setColour(juce::Colour(0x1cffffff));
+    g.drawLine(earW, kCartY + 3.0f, earW, kCartY + kCartH, 1.0f);
+    g.drawLine(kLogicalW - earW, kCartY + 3.0f, kLogicalW - earW, kCartY + kCartH, 1.0f);
+
+    drawRackScrew(g, mmToX(14.0f), kCartY + 32.0f, 5.8f, 0.55f);
+    drawRackScrew(g, mmToX(14.0f), kCartY + 108.0f, 5.8f, 1.25f);
+    drawRackScrew(g, mmToX(468.6f), kCartY + 32.0f, 5.8f, 0.15f);
+    drawRackScrew(g, mmToX(468.6f), kCartY + 108.0f, 5.8f, 0.78f);
+
+    // Central circular blue/yellow STUDIO ELECTRONICS SELECTOR medallion (from real 1U unit photos).
+    const float medCx = kLogicalW * 0.5f;
+    const float medCy = kCartY + 50.0f;
+    const float medR = 37.0f;
+    g.setColour(juce::Colour(0xff090b0f));
+    g.fillEllipse(medCx - medR - 3.0f, medCy - medR - 3.0f, (medR + 3.0f) * 2.0f, (medR + 3.0f) * 2.0f);
+    juce::ColourGradient medGrad(
+        juce::Colour(0xff1e4d7a), medCx - medR * 0.5f, medCy - medR * 0.5f,
+        juce::Colour(0xff0e2238), medCx + medR * 0.7f, medCy + medR * 0.7f, true);
+    g.setGradientFill(medGrad);
+    g.fillEllipse(medCx - medR, medCy - medR, medR * 2.0f, medR * 2.0f);
+    g.setColour(sectionColour(atc1::SectionId::Yellow).withAlpha(0.88f));
+    g.drawEllipse(medCx - medR, medCy - medR, medR * 2.0f, medR * 2.0f, 1.8f);
+    g.setColour(juce::Colour(0xff9ad2ff));
+    g.setFont(fontPad(7.8f));
+    g.drawText(selectorMedallionTop(),
+               juce::Rectangle<float>(medCx - medR + 4.0f, medCy - 17.0f, (medR - 4.0f) * 2.0f, 12.0f),
+               juce::Justification::centred, false);
+    g.setColour(sectionColour(atc1::SectionId::Yellow));
+    g.setFont(fontHeader(11.0f));
+    g.drawText(selectorMedallionBottom(),
+               juce::Rectangle<float>(medCx - medR + 4.0f, medCy - 3.0f, (medR - 4.0f) * 2.0f, 15.0f),
+               juce::Justification::centred, false);
+    g.setColour(juce::Colour(kColInkLight).withAlpha(0.75f));
+    g.setFont(fontPad(8.0f));
+    g.drawText("A  B  C  D",
+               juce::Rectangle<float>(medCx - medR + 6.0f, medCy + 13.0f, (medR - 6.0f) * 2.0f, 11.0f),
+               juce::Justification::centred, false);
+
+    // Etched spec plates under MINI (slot 0) and 2600 (slot 3).
+    auto drawSpecPlate = [&](juce::Rectangle<float> r, const juce::String& txt, juce::Colour accent) {
+        g.setColour(juce::Colour(0xff101217));
+        g.fillRoundedRectangle(r, 3.0f);
+        g.setColour(accent.withAlpha(0.38f));
+        g.drawRoundedRectangle(r, 3.0f, 0.9f);
+        g.setColour(juce::Colour(kColInkDim));
+        g.setFont(fontPad(10.0f));
+        g.drawText(txt, r, juce::Justification::centred, false);
+    };
+    drawSpecPlate({ 86.0f, kCartY + 96.0f, 260.0f, 32.0f },
+                  "24 dB/OCT LADDER  //  SELF-OSC > 100", cartridgeAccent(0));
+    drawSpecPlate({ 1094.0f, kCartY + 96.0f, 260.0f, 32.0f },
+                  "24 dB/OCT 4075  //  OPEN > 20 kHz", cartridgeAccent(3));
+
+    // =========================================================================
+    // DECK 3: KEYBOARD & WHEELS CHASSIS + END CHEEKS (y = 440..684)
+    // =========================================================================
+    g.setColour(juce::Colour(kColSeamDark));
+    g.fillRect(0.0f, kKeyDeckY, kLogicalW, 2.5f);
+    g.setColour(juce::Colour(kColSeamLight));
+    g.fillRect(0.0f, kKeyDeckY + 2.5f, kLogicalW, 1.0f);
+
+    // Beveled charcoal end cheeks framing the Keyboard Edition performance deck.
+    auto drawEndCheek = [&](float x, float w) {
+        juce::ColourGradient cheekGrad(
+            juce::Colour(0xff23262f), x, kKeyDeckY,
+            juce::Colour(0xff0d0f13), x + w, kKeyDeckY + kKeyDeckH, false);
+        g.setGradientFill(cheekGrad);
+        g.fillRect(x, kKeyDeckY + 3.0f, w, kKeyDeckH - 3.0f);
+        g.setColour(juce::Colour(0x22ffffff));
+        g.drawRect(x + 0.5f, kKeyDeckY + 3.5f, w - 1.0f, kKeyDeckH - 4.0f, 0.9f);
+    };
+    drawEndCheek(0.0f, 38.0f);
+    drawEndCheek(kLogicalW - 38.0f, 38.0f);
+
+    // Left-hand recessed PITCH / MOD wheel bay framed with ATC-1 pastel silkscreen rule + top-left catchlight.
+    g.setColour(juce::Colour(0xff0b0d11));
+    g.fillRoundedRectangle(wheelBayRect_.expanded(1.0f), 5.0f);
+    juce::ColourGradient bayGrad(
+        juce::Colour(0xff14171e), wheelBayRect_.getX(), wheelBayRect_.getY(),
+        juce::Colour(0xff0d0f14), wheelBayRect_.getRight(), wheelBayRect_.getBottom(), false);
+    g.setGradientFill(bayGrad);
+    g.fillRoundedRectangle(wheelBayRect_, 4.5f);
+    g.setColour(juce::Colour(kColHairline).withAlpha(0.36f));
+    g.drawRoundedRectangle(wheelBayRect_, 4.5f, 1.0f);
+    g.setColour(juce::Colours::white.withAlpha(0.10f));
+    g.drawLine(wheelBayRect_.getX() + 4.0f, wheelBayRect_.getY() + 1.2f,
+               wheelBayRect_.getRight() - 4.0f, wheelBayRect_.getY() + 1.2f, 0.9f);
+
+    // Recessed ebony keybed surround + signature deep crimson felt dust strip.
+    g.setColour(juce::Colour(0xff08090c));
+    g.fillRoundedRectangle(keybedRect_, 4.0f);
+    g.setColour(juce::Colour(0x28ffffff));
+    g.drawRoundedRectangle(keybedRect_, 4.0f, 1.0f);
+
+    const auto feltRect = juce::Rectangle<float>(keybedRect_.getX() + 4.0f, keybedRect_.getY() + 3.0f,
+                                                 keybedRect_.getWidth() - 8.0f, 8.0f);
+    juce::ColourGradient feltGrad(
+        juce::Colour(0xff3e0b10), feltRect.getX(), feltRect.getY(),
+        juce::Colour(kColFeltCrimson), feltRect.getX(), feltRect.getBottom(), false);
+    g.setGradientFill(feltGrad);
+    g.fillRect(feltRect);
+}
+
+void Atc1Panel::paintTopBar(juce::Graphics& g) const {
+    auto drawBarBtn = [&](juce::Rectangle<float> r, const juce::String& text,
+                          juce::Colour accent, bool active) {
+        g.setColour(active ? accent.withAlpha(0.28f) : juce::Colour(0xff161920));
+        g.fillRoundedRectangle(r, 3.5f);
+        g.setColour(active ? accent : accent.withAlpha(0.50f));
+        g.drawRoundedRectangle(r, 3.5f, 1.0f);
+        g.setColour(active ? juce::Colours::white : juce::Colour(kColInkLight));
+        g.setFont(fontSemi(11.6f));
+        g.drawText(text, r, juce::Justification::centred, false);
+    };
+
+    auto drawChevron = [&](float cx, float cy, bool up, juce::Colour col) {
+        juce::Path p;
+        const float w = 4.2f;
+        const float h = 2.6f;
+        if (up) {
+            p.startNewSubPath(cx - w, cy + h);
+            p.lineTo(cx, cy - h);
+            p.lineTo(cx + w, cy + h);
+        }
+        if (!up) {
+            p.startNewSubPath(cx - w, cy - h);
+            p.lineTo(cx, cy + h);
+            p.lineTo(cx + w, cy - h);
+        }
+        g.setColour(col);
+        g.strokePath(p, juce::PathStrokeType(1.6f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
+    };
+
+    // Bank selector pill with crisp vector dropdown chevron.
+    const juce::String bankShort = (snap_.activeBank < 4)
+        ? ("BANK " + juce::String(snap_.activeBank + 1) + ": " + juce::String(atc1::kCartridgeShort[static_cast<size_t>(snap_.activeBank)]))
+        : "USER BANK";
+    drawBarBtn(bankBtnRect_, "", cartridgeAccent(std::min(snap_.activeBank, 3)), false);
+    g.setColour(juce::Colour(kColInkLight));
+    g.setFont(fontSemi(11.6f));
+    g.drawText(bankShort, bankBtnRect_.withTrimmedRight(20.0f).withTrimmedLeft(8.0f), juce::Justification::centredLeft, false);
+    drawChevron(bankBtnRect_.getRight() - 12.0f, bankBtnRect_.getCentreY(), false, juce::Colour(kColInkLight).withAlpha(0.85f));
+
+    // Prev / Next arrows (crisp vector chevrons).
+    drawBarBtn(prevBtnRect_, "", juce::Colour(kColHairline), repeatStepDir_ < 0);
+    drawBarBtn(nextBtnRect_, "", juce::Colour(kColHairline), repeatStepDir_ > 0);
+    {
+        auto drawHorizChev = [&](juce::Rectangle<float> r, bool left) {
+            juce::Path p;
+            const float cx = r.getCentreX();
+            const float cy = r.getCentreY();
+            const float dx = left ? -3.0f : 3.0f;
+            p.startNewSubPath(cx - dx, cy - 4.2f);
+            p.lineTo(cx + dx, cy);
+            p.lineTo(cx - dx, cy + 4.2f);
+            g.setColour(juce::Colour(kColInkLight));
+            g.strokePath(p, juce::PathStrokeType(1.7f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
+        };
+        drawHorizChev(prevBtnRect_, true);
+        drawHorizChev(nextBtnRect_, false);
+    }
+
+    // Patch Banner: [Bank:Num] Patch Name.
+    g.setColour(juce::Colour(kColPillBg));
+    g.fillRoundedRectangle(patchBannerRect_, 3.5f);
+    g.setColour(juce::Colour(0xff353b48));
+    g.drawRoundedRectangle(patchBannerRect_, 3.5f, 1.0f);
+
+    const int dispNum = (snap_.activeBank < 4)
+        ? (snap_.activeBank * 128 + snap_.activeSlot + 1)
+        : (snap_.activeSlot + 1);
+    const juce::String numPrefix = (snap_.activeBank < 4)
+        ? ("[" + juce::String(snap_.activeBank + 1) + ":" + juce::String(dispNum).paddedLeft('0', 3) + "] ")
+        : ("[U:" + juce::String(dispNum).paddedLeft('0', 3) + "] ");
+    g.setColour(sectionColour(atc1::SectionId::Orange));
+    g.setFont(fontMono(11.8f));
+    g.drawText(numPrefix, patchBannerRect_.reduced(8.0f, 0.0f).withWidth(64.0f), juce::Justification::centredLeft, false);
+    g.setColour(juce::Colour(kColInkLight));
+    g.setFont(fontSemi(12.6f));
+    g.drawText(snap_.patchName, patchBannerRect_.withTrimmedLeft(72.0f).withTrimmedRight(8.0f),
+               juce::Justification::centredLeft, true);
+
+    // Action pills: IMPORT .SYX | SAVE .SYX | MIDI PANIC | EDITOR + vector chevron.
+    drawBarBtn(importBtnRect_, "IMPORT .SYX", sectionColour(atc1::SectionId::Blue), false);
+    drawBarBtn(saveBtnRect_, "SAVE .SYX", sectionColour(atc1::SectionId::SageGreen), false);
+    drawBarBtn(panicBtnRect_, "MIDI PANIC", sectionColour(atc1::SectionId::CoralRed), false);
+    drawBarBtn(editorToggleRect_, "", sectionColour(atc1::SectionId::Orange), expanded_);
+    g.setColour(expanded_ ? juce::Colours::white : juce::Colour(kColInkLight));
+    g.setFont(fontSemi(11.6f));
+    g.drawText("EDITOR", editorToggleRect_.withTrimmedRight(18.0f).withTrimmedLeft(6.0f), juce::Justification::centred, false);
+    drawChevron(editorToggleRect_.getRight() - 13.0f, editorToggleRect_.getCentreY(), expanded_,
+                expanded_ ? juce::Colours::white : juce::Colour(kColInkLight));
+
+    // Master Output Gain mini Se-knob.
+    const float gainNorm = std::clamp(snap_.masterGain / 1.5f, 0.0f, 1.0f);
+    drawEditorKnob(g, masterGainRect_.getX() + 19.0f, masterGainRect_.getCentreY(), 11.5f,
+                   gainNorm, false, sectionColour(atc1::SectionId::Blue), false,
+                   dragMode_ == DragMode::MasterGain);
+    g.setColour(juce::Colour(kColInkDim));
+    g.setFont(fontPad(8.6f));
+    g.drawText("OUT", juce::Rectangle<float>(masterGainRect_.getX() + 36.0f, masterGainRect_.getY() + 3.0f, 48.0f, 11.0f),
+               juce::Justification::centredLeft, false);
+    g.setColour(juce::Colour(kColInkLight));
+    g.setFont(fontMono(9.6f));
+    const juce::String dbStr = snap_.masterGain <= 0.001f
+        ? "-inf"
+        : (juce::String(20.0f * std::log10(snap_.masterGain), 1) + "dB");
+    g.drawText(dbStr, juce::Rectangle<float>(masterGainRect_.getX() + 36.0f, masterGainRect_.getY() + 16.0f, 52.0f, 14.0f),
+               juce::Justification::centredLeft, false);
+
+    // Stereo LED peak bar meter (strictly zeroed during deterministic snapshots).
+    g.setColour(juce::Colour(kColPillBg));
+    g.fillRoundedRectangle(meterRect_, 3.0f);
+    g.setColour(juce::Colour(0xff2a2f3a));
+    g.drawRoundedRectangle(meterRect_, 3.0f, 0.8f);
+
+    const float pL = deterministicSnapshot_ ? 0.0f : std::clamp(snap_.peakL, 0.0f, 1.0f);
+    const float pR = deterministicSnapshot_ ? 0.0f : std::clamp(snap_.peakR, 0.0f, 1.0f);
+    constexpr int kSegs = 16;
+    const auto innerM = meterRect_.reduced(4.0f, 4.0f).withTrimmedLeft(12.0f);
+    g.setColour(juce::Colour(kColInkDim).withAlpha(0.75f));
+    g.setFont(fontPad(7.8f));
+    g.drawText("L", juce::Rectangle<float>(meterRect_.getX() + 3.0f, innerM.getY() - 1.0f, 10.0f, 8.0f), juce::Justification::centred, false);
+    g.drawText("R", juce::Rectangle<float>(meterRect_.getX() + 3.0f, innerM.getBottom() - 7.0f, 10.0f, 8.0f), juce::Justification::centred, false);
+    const float segW = (innerM.getWidth() - static_cast<float>(kSegs - 1) * 2.0f) / static_cast<float>(kSegs);
+    const float barH = (innerM.getHeight() - 3.0f) * 0.5f;
+
+    for (int ch = 0; ch < 2; ++ch) {
+        const float lvl = (ch == 0) ? pL : pR;
+        const float y = innerM.getY() + static_cast<float>(ch) * (barH + 3.0f);
+        for (int s = 0; s < kSegs; ++s) {
+            const float thresh = static_cast<float>(s + 1) / static_cast<float>(kSegs);
+            const bool lit = lvl >= thresh * 0.85f && lvl > 0.004f;
+            juce::Colour col = sectionColour(atc1::SectionId::SageGreen);
+            if (s >= 11) col = sectionColour(atc1::SectionId::Yellow);
+            if (s >= 14) col = juce::Colour(kColLedLit);
+            g.setColour(lit ? col : col.withMultipliedBrightness(0.16f));
+            g.fillRoundedRectangle(innerM.getX() + static_cast<float>(s) * (segW + 2.0f), y, segW, barH, 1.0f);
+        }
+    }
+}
+
+void Atc1Panel::paintFaceplateDynamic(juce::Graphics& g) const {
+    // Central 3-character RED 7-segment LED display.
+    std::string ledText;
+    if (snap_.saveArmed) {
+        ledText = "SAV";
+    }
+    if (!snap_.saveArmed && snap_.selectedPad == atc1::PadExitBank) {
+        char buf[8]{};
+        const int num = (snap_.activeBank < 4)
+            ? (snap_.activeBank * 128 + snap_.activeSlot + 1)
+            : (snap_.activeSlot + 1);
+        std::snprintf(buf, sizeof(buf), "%03d", std::clamp(num, 1, 999));
+        ledText = buf;
+    }
+    if (!snap_.saveArmed && snap_.selectedPad != atc1::PadExitBank) {
+        ledText = atc1::formatLed3(snap_.activeEditParam, snap_.paramValue(snap_.activeEditParam));
+    }
+    const bool inEditMode = (snap_.selectedPad != atc1::PadExitBank);
+    drawSevenSegDisplay(g, ledBezelRect_, ledText, inEditMode, snap_.saveArmed,
+                        deterministicSnapshot_ ? false : snap_.midiLedLit);
+
+    // Central fluted "Se" rotary optical encoder ("Q-Knob").
+    const float encR = encoderRect_.getWidth() * 0.5f;
+    drawSeEncoder(g, encoderRect_.getCentreX(), encoderRect_.getCentreY(),
+                  encR, encR * 0.74f, encoderAngle_, true, dragMode_ == DragMode::Encoder);
+
+    // All 50 pastel membrane switches.
+    for (int i = 0; i < atc1::kNumFrontPads; ++i) {
+        const auto& pv = pads_[static_cast<size_t>(i)];
+        const bool isSel = (snap_.selectedPad == i);
+        const bool isHov = (hoveredPad_ == i);
+        const bool isPrs = (pressedPad_ == i);
+
+        bool ledLit = isSel;
+        if (i == atc1::PadSave && snap_.saveArmed) ledLit = true;
+        if (i == atc1::PadExitBank && snap_.holdExitBank) ledLit = true;
+        // Toggle waveform/invert/glide pads glow their corner LED whenever enabled!
+        const auto pid0 = atc1::padToParam(i, 0);
+        if (pid0 != atc1::ParamId::Count) {
+            const auto& sp = atc1::spec(pid0);
+            if (sp.kind == atc1::ControlKind::Toggle && snap_.paramValue(pid0) != 0) {
+                ledLit = true;
+            }
+        }
+
+        drawMembranePad(g, pv.rect, sectionColour(pv.colorSec), pv.label, isSel, ledLit, isPrs, isHov);
+
+        if (pv.waveIcon >= 0) {
+            const juce::Rectangle<float> iconRect(pv.rect.getCentreX() - 9.0f, pv.rect.getY() - 12.5f, 18.0f, 9.0f);
+            drawWaveformIcon(g, iconRect, pv.waveIcon, juce::Colour(kColInkLight));
+        }
+    }
+}
+
+void Atc1Panel::paintCartridgeBayDynamic(juce::Graphics& g) const {
+    const int activeCart = snap_.paramValue(atc1::ParamId::CartridgeType);
+    static constexpr const char* kSlotLetters[4] = { "A", "B", "C", "D" };
+
+    for (int i = 0; i < 4; ++i) {
+        const auto& r = cartSlotRects_[static_cast<size_t>(i)];
+        const bool isAct = (activeCart == i);
+        drawCartridgeUnit(g, r, i, isAct, hoveredCart_ == i);
+
+        // Slot letter + glowing red jewel LED cleanly clear of the cartridge accent bar.
+        const float ledX = (i < 2) ? (r.getRight() - 17.0f) : (r.getX() + 17.0f);
+        const float ledY = r.getY() + 14.0f;
+        drawJewelLed(g, ledX, ledY, 3.4f, isAct);
+        g.setColour(isAct ? juce::Colours::white : juce::Colour(kColInkDim));
+        g.setFont(fontHeader(9.5f));
+        g.drawText(kSlotLetters[i],
+                   juce::Rectangle<float>(ledX - 8.0f, ledY + 6.5f, 16.0f, 11.0f),
+                   juce::Justification::centred, false);
+    }
+
+    // SEM miniature hardware SVF MOD toggle (LP / BP / HP / NTC) beneath S.E.M. cartridge.
+    {
+        const bool isSem = (activeCart == 1);
+        const int mode = snap_.paramValue(atc1::ParamId::SemFilterMode);
+        const auto accent = cartridgeAccent(1);
+        const float alpha = isSem ? 1.0f : 0.45f;
+
+        g.setColour(juce::Colour(0xff0f1116));
+        g.fillRoundedRectangle(semModBarRect_, 3.0f);
+        g.setColour(accent.withAlpha(0.55f * alpha));
+        g.drawRoundedRectangle(semModBarRect_, 3.0f, 1.0f);
+
+        g.setColour(juce::Colour(kColInkDim).withAlpha(alpha));
+        g.setFont(fontPad(9.2f));
+        g.drawText("SVF MOD", semModBarRect_.withWidth(54.0f), juce::Justification::centred, false);
+
+        const auto segArea = semModBarRect_.withTrimmedLeft(56.0f).reduced(2.0f, 3.0f);
+        const float sw = segArea.getWidth() * 0.25f;
+        for (int m = 0; m < 4; ++m) {
+            const juce::Rectangle<float> cell(segArea.getX() + static_cast<float>(m) * sw, segArea.getY(), sw, segArea.getHeight());
+            const bool sel = (mode == m);
+            if (sel) {
+                g.setColour(accent.withAlpha(0.32f * alpha));
+                g.fillRoundedRectangle(cell.reduced(1.0f), 2.0f);
+                g.setColour(accent.withAlpha(0.95f * alpha));
+                g.drawRoundedRectangle(cell.reduced(1.0f), 2.0f, 1.0f);
+            }
+            g.setColour((sel ? juce::Colours::white : juce::Colour(kColInkDim)).withAlpha(alpha));
+            g.setFont(fontPad(9.8f));
+            g.drawText(atc1::kSemModeShort[static_cast<size_t>(m)], cell, juce::Justification::centred, false);
+        }
+    }
+
+    // 303 ACCENT (CC 119) hardware bar trim beneath 303 cartridge.
+    {
+        const bool is303 = (activeCart == 2);
+        const int acc = snap_.paramValue(atc1::ParamId::Accent303);
+        const float norm = static_cast<float>(acc) / 127.0f;
+        const auto accent = cartridgeAccent(2);
+        const float alpha = is303 ? 1.0f : 0.45f;
+
+        g.setColour(juce::Colour(0xff0f1116));
+        g.fillRoundedRectangle(accent303BarRect_, 3.0f);
+        g.setColour(accent.withAlpha(0.55f * alpha));
+        g.drawRoundedRectangle(accent303BarRect_, 3.0f, 1.0f);
+
+        g.setColour(juce::Colour(kColInkLight).withAlpha(alpha));
+        g.setFont(fontPad(9.4f));
+        g.drawText("ACCENT (CC119)", accent303BarRect_.withWidth(86.0f), juce::Justification::centred, false);
+
+        const auto track = juce::Rectangle<float>(accent303BarRect_.getX() + 90.0f,
+                                                  accent303BarRect_.getCentreY() - 4.0f,
+                                                  122.0f, 8.0f);
+        g.setColour(juce::Colour(0xff1e222b));
+        g.fillRoundedRectangle(track, 3.0f);
+        if (norm > 0.005f) {
+            g.setColour(accent.withAlpha(alpha));
+            g.fillRoundedRectangle(track.withWidth(track.getWidth() * norm), 3.0f);
+        }
+        g.setColour(juce::Colour(kColInkLight).withAlpha(alpha));
+        g.setFont(fontMono(10.0f));
+        g.drawText(juce::String(acc),
+                   juce::Rectangle<float>(track.getRight() + 4.0f, accent303BarRect_.getY(), 40.0f, accent303BarRect_.getHeight()),
+                   juce::Justification::centred, false);
+    }
+
+    // Recessed smoked-glass mini oscilloscope strip (strictly frozen/flat in deterministic snapshots).
+    g.setColour(juce::Colour(0xff070a0d));
+    g.fillRoundedRectangle(scopeRect_, 3.0f);
+    g.setColour(juce::Colour(0xff2c3340));
+    g.drawRoundedRectangle(scopeRect_, 3.0f, 0.9f);
+
+    const auto scIn = scopeRect_.reduced(4.0f, 4.0f);
+    g.setColour(juce::Colour(0x1c8aa8c0));
+    g.drawLine(scIn.getX(), scIn.getCentreY(), scIn.getRight(), scIn.getCentreY(), 0.7f);
+    for (int gr = 1; gr <= 3; ++gr) {
+        const float gx = scIn.getX() + scIn.getWidth() * (static_cast<float>(gr) * 0.25f);
+        g.drawLine(gx, scIn.getY(), gx, scIn.getBottom(), 0.6f);
+    }
+
+    juce::Path trace;
+    const float dx = scIn.getWidth() / static_cast<float>(OpenAMAtc1Processor::kScopePoints - 1);
+    for (int i = 0; i < OpenAMAtc1Processor::kScopePoints; ++i) {
+        const float sample = deterministicSnapshot_ ? 0.0f : std::clamp(snap_.scope[static_cast<size_t>(i)], -1.0f, 1.0f);
+        const float px = scIn.getX() + static_cast<float>(i) * dx;
+        const float py = scIn.getCentreY() - sample * (scIn.getHeight() * 0.44f);
+        if (i == 0) trace.startNewSubPath(px, py);
+        if (i > 0) trace.lineTo(px, py);
+    }
+    const auto traceCol = cartridgeAccent(activeCart).brighter(0.25f);
+    g.setColour(traceCol.withAlpha(0.32f));
+    g.strokePath(trace, juce::PathStrokeType(2.4f));
+    g.setColour(traceCol);
+    g.strokePath(trace, juce::PathStrokeType(1.2f));
+}
+
+void Atc1Panel::paintWheelsAndKeybedDynamic(juce::Graphics& g) const {
+    // Pitch Bend & Mod Wheel drums with tapered calibration scales and ATC-1 red LED light-pipes.
+    const float pitchDisp = (dragMode_ == DragMode::PitchWheel) ? wheelVisualPitch_ : snap_.pitchBend;
+    const float modDisp = (dragMode_ == DragMode::ModWheel) ? wheelVisualMod_ : snap_.modWheel;
+    drawAtcWheel(g, pitchWheelRect_, pitchDisp, true, dragMode_ == DragMode::PitchWheel, "PITCH");
+    drawAtcWheel(g, modWheelRect_, modDisp, false, dragMode_ == DragMode::ModWheel, "MOD");
+
+    // Sculpted 49-key synth-action keybed (white keys first, then glossy piano-black sharps).
+    for (const auto& k : whiteKeys_) {
+        const bool held = isNoteHeldInMask(k.midiNote, snap_.heldNotesLo, snap_.heldNotesHi)
+                       || (activeMouseKey_ == k.midiNote);
+        const auto kr = k.rect.reduced(0.65f, 0.0f);
+
+        juce::ColourGradient wGrad(
+            juce::Colour(held ? 0xffd7d1c6 : 0xfff5f1e8), kr.getX(), kr.getY(),
+            juce::Colour(held ? 0xffc6bfb2 : 0xffe0dacd), kr.getX(), kr.getBottom(), false);
+        g.setGradientFill(wGrad);
+        g.fillRoundedRectangle(kr, 2.2f);
+
+        // Top cast shadow from crimson felt overhang.
+        juce::ColourGradient topShad(
+            juce::Colour(held ? 0x60000000 : 0x3c000000), kr.getX(), kr.getY(),
+            juce::Colour(0x00000000), kr.getX(), kr.getY() + 14.0f, false);
+        g.setGradientFill(topShad);
+        g.fillRect(kr.withHeight(14.0f));
+
+        // Bottom ivory lip bevel.
+        g.setColour(juce::Colour(held ? 0xff9e988c : 0xffbdb7aa));
+        g.fillRect(kr.getX() + 1.0f, kr.getBottom() - 4.0f, kr.getWidth() - 2.0f, 3.0f);
+
+        // Key separator edge.
+        g.setColour(juce::Colour(0xff23252a));
+        g.drawRoundedRectangle(kr, 2.2f, 0.8f);
+
+        // Crisp octave C label (C2..C6).
+        if (k.midiNote % 12 == 0) {
+            const int oct = (k.midiNote / 12) - 1;
+            g.setColour(juce::Colour(0xff6b6860));
+            g.setFont(fontPad(9.6f));
+            g.drawText("C" + juce::String(oct),
+                       juce::Rectangle<float>(kr.getX(), kr.getBottom() - 18.0f, kr.getWidth(), 12.0f),
+                       juce::Justification::centred, false);
+        }
+
+        // Glowing ATC-1 red active indicator bar on held white keys.
+        if (held) {
+            const auto bar = juce::Rectangle<float>(kr.getX() + 5.0f, kr.getBottom() - 24.0f, kr.getWidth() - 10.0f, 4.0f);
+            g.setColour(juce::Colour(kColLedLit));
+            g.fillRoundedRectangle(bar, 1.5f);
+            g.setColour(juce::Colour(kColLedCore).withAlpha(0.75f));
+            g.fillRoundedRectangle(bar.reduced(2.0f, 1.0f), 1.0f);
+        }
+    }
+
+    for (const auto& k : blackKeys_) {
+        const bool held = isNoteHeldInMask(k.midiNote, snap_.heldNotesLo, snap_.heldNotesHi)
+                       || (activeMouseKey_ == k.midiNote);
+        const auto kr = k.rect;
+
+        // Cast drop shadow down-right onto adjacent white keys.
+        g.setColour(juce::Colour(0x62000000));
+        g.fillRoundedRectangle(kr.translated(2.2f, 3.0f), 2.0f);
+
+        // Piano-black body.
+        juce::ColourGradient bGrad(
+            juce::Colour(held ? 0xff282b33 : 0xff1f2229), kr.getX(), kr.getY(),
+            juce::Colour(0xff090a0d), kr.getX(), kr.getBottom(), false);
+        g.setGradientFill(bGrad);
+        g.fillRoundedRectangle(kr, 2.0f);
+
+        // Sculpted angled top keyface catching studio top-left specular sheen.
+        const auto face = kr.reduced(2.4f, 0.0f).withTrimmedTop(2.0f).withTrimmedBottom(held ? 7.0f : 11.0f);
+        juce::ColourGradient faceGrad(
+            juce::Colour(held ? 0xff3b3f4a : 0xff323640), face.getX(), face.getY(),
+            juce::Colour(0xff14161c), face.getRight(), face.getBottom(), false);
+        g.setGradientFill(faceGrad);
+        g.fillRoundedRectangle(face, 1.4f);
+
+        // Specular ridge along top-left bevel.
+        g.setColour(juce::Colour(0x30ffffff));
+        g.drawLine(face.getX() + 1.0f, face.getY() + 1.0f, face.getX() + 1.0f, face.getBottom() - 2.0f, 0.9f);
+
+        if (held) {
+            const auto bar = juce::Rectangle<float>(face.getX() + 2.5f, face.getBottom() - 6.0f, face.getWidth() - 5.0f, 3.5f);
+            g.setColour(juce::Colour(kColLedLit));
+            g.fillRoundedRectangle(bar, 1.2f);
+        }
+    }
+}
+
+void Atc1Panel::paint(juce::Graphics& g) {
+    // Cache static background per physical pixel scale ALONE (never multiply by getTransform()).
+    const float physScale = std::max(1.0f, static_cast<float>(g.getInternalContext().getPhysicalPixelScaleFactor()));
+    ensureStaticBg(physScale);
+
+    const float s = uiScale();
+    g.saveState();
+    g.addTransform(juce::AffineTransform::scale(s));
+
+    g.drawImage(cachedBg_, 0.0f, 0.0f, kLogicalW, logicalHeight(),
+                0, 0, cachedBg_.getWidth(), cachedBg_.getHeight());
+
+    paintTopBar(g);
+    paintFaceplateDynamic(g);
+    paintCartridgeBayDynamic(g);
+    paintWheelsAndKeybedDynamic(g);
+
+    if (expanded_) {
+        editorDeck_.paint(g, snap_, hoveredEditorSlot_, dragEditorSlot_, hoveredEditorAction_);
+    }
+
+    g.restoreState();
+}
+
+void Atc1Panel::resized() {
+    repaint();
+}
+
+void Atc1Panel::refreshSnapshot() {
+    const auto next = processor_.getUiSnapshot();
+    if (next.stateRevision != lastSeenStateRev_) {
+        lastSeenStateRev_ = next.stateRevision;
+        if (next.editorExpanded != expanded_) {
+            setExpanded(next.editorExpanded, true);
+        }
+    }
+    if (dragMode_ != DragMode::ModWheel && std::abs(next.modWheel - snap_.modWheel) > 1e-4f) {
+        wheelVisualMod_ = next.modWheel;
+    }
+    snap_ = next;
+    repaint();
+}
+
+void Atc1Panel::timerCallback() {
+    if (repeatStepDir_ != 0) {
+        ++repeatTicks_;
+        if (repeatTicks_ > 12 && (repeatTicks_ % 3 == 0)) {
+            processor_.uiStepProgram(repeatStepDir_);
+        }
+    }
+    refreshSnapshot();
+}
+
+void Atc1Panel::beginActiveParamGesture(const juce::String& apvtsId) {
+    endActiveParamGesture();
+    processor_.midiCc().clearOverride(apvtsId);
+    if (auto* param = dynamic_cast<juce::RangedAudioParameter*>(processor_.apvts().getParameter(apvtsId))) {
+        param->beginChangeGesture();
+        activeGestureParam_ = param;
+    }
+}
+
+void Atc1Panel::setActiveParamNorm(float norm01) {
+    if (activeGestureParam_ == nullptr) return;
+    activeGestureParam_->setValueNotifyingHost(std::clamp(norm01, 0.0f, 1.0f));
+}
+
+void Atc1Panel::endActiveParamGesture() {
+    if (activeGestureParam_ == nullptr) return;
+    activeGestureParam_->endChangeGesture();
+    activeGestureParam_ = nullptr;
+}
+
+void Atc1Panel::applyDiscreteEditorParam(atc1::ParamId id, int newVal) {
+    const auto& s = atc1::spec(id);
+    const int clamped = atc1::clampParam(s, newVal);
+    const int cur = snap_.paramValue(id);
+    if (clamped == cur) return;
+    beginActiveParamGesture(s.apvtsId);
+    setActiveParamNorm(atc1::paramToNorm(s, clamped));
+    endActiveParamGesture();
+    refreshSnapshot();
+}
+
+void Atc1Panel::applyMasterGainDiscrete(float newGain) {
+    const float clamped = std::clamp(newGain, 0.0f, 1.5f);
+    if (std::abs(clamped - snap_.masterGain) < 1e-4f) return;
+    beginActiveParamGesture("master_gain");
+    setActiveParamNorm(clamped / 1.5f);
+    endActiveParamGesture();
+    refreshSnapshot();
+}
+
+void Atc1Panel::openUnifiedMenu(const juce::String& apvtsId, juce::Rectangle<float> logicalAnchor) {
+    endActiveParamGesture();
+    dragMode_ = DragMode::None;
+    dragEditorSlot_ = -1;
+    processor_.midiCc().showMenuAt(apvtsId, logicalToScreenRect(logicalAnchor), *this);
+}
+
+void Atc1Panel::openEditorMenuSlot(int slotIndex) {
+    if (slotIndex < 0 || slotIndex >= static_cast<int>(editorDeck_.slots().size())) return;
+    const auto& slot = editorDeck_.slots()[static_cast<size_t>(slotIndex)];
+    const auto& sp = atc1::spec(slot.id);
+    const int curVal = snap_.paramValue(slot.id);
+
+    juce::PopupMenu menu;
+    for (int v = sp.minVal; v <= sp.maxVal; ++v) {
+        menu.addItem(v - sp.minVal + 1, atc1::formatOption(sp, v), true, v == curVal);
+    }
+
+    const auto id = slot.id;
+    const int minV = sp.minVal;
+    juce::Component::SafePointer<Atc1Panel> safe(this);
+    menu.showMenuAsync(
+        juce::PopupMenu::Options()
+            .withTargetScreenArea(logicalToScreenRect(slot.pillBounds))
+            .withDeletionCheck(*this),
+        [safe, id, minV](int res) {
+            if (safe == nullptr || res <= 0) return;
+            safe->applyDiscreteEditorParam(id, minV + res - 1);
+        });
+}
+
+void Atc1Panel::openBankMenu() {
+    juce::PopupMenu menu;
+    for (int b = 0; b < OpenAMAtc1Processor::kTotalBanks; ++b) {
+        const int count = processor_.getBankPatchCount(b);
+        const bool enabled = (b < 4) || (count > 0);
+        const juce::String label = processor_.getBankName(b) + " (" + juce::String(count) + ")";
+        menu.addItem(b + 1, label, enabled, snap_.activeBank == b);
+    }
+    juce::Component::SafePointer<Atc1Panel> safe(this);
+    menu.showMenuAsync(
+        juce::PopupMenu::Options()
+            .withTargetScreenArea(logicalToScreenRect(bankBtnRect_))
+            .withDeletionCheck(*this),
+        [safe](int res) {
+            if (safe == nullptr || res <= 0) return;
+            safe->processor_.uiSelectBank(res - 1);
+            safe->refreshSnapshot();
+        });
+}
+
+void Atc1Panel::openPatchMenu() {
+    juce::PopupMenu root;
+    for (int b = 0; b < OpenAMAtc1Processor::kTotalBanks; ++b) {
+        const int count = processor_.getBankPatchCount(b);
+        if (count <= 0) continue;
+        juce::PopupMenu sub;
+        for (int i = 0; i < count; ++i) {
+            const int num = (b < 4) ? (b * 128 + i + 1) : (i + 1);
+            const juce::String label = juce::String(num).paddedLeft('0', 3) + "  " + processor_.getPatchName(b, i);
+            const int itemId = (b + 1) * 1000 + i + 1;
+            sub.addItem(itemId, label, true, snap_.activeBank == b && snap_.activeSlot == i);
+        }
+        root.addSubMenu(processor_.getBankName(b), sub);
+    }
+    juce::Component::SafePointer<Atc1Panel> safe(this);
+    root.showMenuAsync(
+        juce::PopupMenu::Options()
+            .withTargetScreenArea(logicalToScreenRect(patchBannerRect_))
+            .withDeletionCheck(*this),
+        [safe](int res) {
+            if (safe == nullptr || res <= 0) return;
+            const int bank = (res / 1000) - 1;
+            const int slot = (res % 1000) - 1;
+            safe->processor_.uiSelectProgram(bank, slot);
+            safe->refreshSnapshot();
+        });
+}
+
+void Atc1Panel::triggerImportDialog() {
+    auto home = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
+    auto start = home.getChildFile("Downloads").isDirectory() ? home.getChildFile("Downloads") : home;
+    auto* fc = new juce::FileChooser("Import ATC-1 Patches (.syx, .mid, .zip)", start,
+                                     "*.syx;*.mid;*.zip", true, false, &pfio::window(*this));
+    juce::Component::SafePointer<Atc1Panel> safe(this);
+    fc->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+            | juce::FileBrowserComponent::canSelectMultipleItems,
+        [fc, safe](const juce::FileChooser& chooser) {
+            const auto files = chooser.getResults();
+            if (safe != nullptr && !files.isEmpty()) {
+                juce::String summary;
+                safe->processor_.importSysexOrMidiFiles(files, summary);
+                safe->refreshSnapshot();
+                pdlg::message(*safe, "IMPORT SYSEX / MIDI", summary);
+            }
+            juce::MessageManager::callAsync([fc] { delete fc; });
+        });
+}
+
+void Atc1Panel::triggerExportDialog() {
+    const auto dir = processor_.getStorageFolder();
+    dir.createDirectory();
+    const auto suggested = dir.getChildFile(
+        juce::File::createLegalFileName(snap_.patchName.isEmpty() ? "ATC1_Patch" : snap_.patchName) + ".syx");
+
+    auto* fc = new juce::FileChooser("Export Authentic ATC-1 SysEx (.syx)", suggested,
+                                     "*.syx", true, false, &pfio::window(*this));
+    juce::Component::SafePointer<Atc1Panel> safe(this);
+    fc->launchAsync(
+        juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+            | juce::FileBrowserComponent::warnAboutOverwriting,
+        [fc, safe](const juce::FileChooser& chooser) {
+            const auto out = chooser.getResult();
+            if (safe != nullptr && out != juce::File{}) {
+                juce::String caveat;
+                const bool ok = safe->processor_.exportCurrentPatchSysex(out, caveat);
+                if (!ok) {
+                    pdlg::message(*safe, "EXPORT FAILED", "Could not write SysEx file to selected location.");
+                }
+                if (ok && caveat.isNotEmpty()) {
+                    pdlg::message(*safe, "EXPORTED .SYX (HARDWARE NOTE)", caveat);
+                }
+            }
+            juce::MessageManager::callAsync([fc] { delete fc; });
+        });
+}
+
+int Atc1Panel::hitTestKeybed(juce::Point<float> logicalPt, int& outVelocity) const {
+    if (!keybedRect_.contains(logicalPt)) return -1;
+
+    // Black-keys-first hit test with vertical Y-axis velocity response (44..127).
+    for (const auto& k : blackKeys_) {
+        if (k.rect.contains(logicalPt)) {
+            const float yNorm = std::clamp((logicalPt.y - k.rect.getY()) / std::max(1.0f, k.rect.getHeight()), 0.0f, 1.0f);
+            outVelocity = std::clamp(44 + juce::roundToInt(yNorm * 83.0f), 44, 127);
+            return k.midiNote;
+        }
+    }
+    for (const auto& k : whiteKeys_) {
+        if (k.rect.contains(logicalPt)) {
+            const float yNorm = std::clamp((logicalPt.y - k.rect.getY()) / std::max(1.0f, k.rect.getHeight()), 0.0f, 1.0f);
+            outVelocity = std::clamp(44 + juce::roundToInt(yNorm * 83.0f), 44, 127);
+            return k.midiNote;
+        }
+    }
+    return -1;
+}
+
+void Atc1Panel::mouseMove(const juce::MouseEvent& e) {
+    const auto pt = toLogical(e.position);
+
+    int nextPad = -1;
+    for (int i = 0; i < atc1::kNumFrontPads; ++i) {
+        if (pads_[static_cast<size_t>(i)].rect.contains(pt)) {
+            nextPad = i;
+            break;
+        }
+    }
+
+    int nextCart = -1;
+    for (int i = 0; i < 4; ++i) {
+        if (cartSlotRects_[static_cast<size_t>(i)].contains(pt)) {
+            nextCart = i;
+            break;
+        }
+    }
+
+    const int nextSlot = expanded_ ? editorDeck_.hitTestSlot(pt) : -1;
+    const int nextAct = expanded_ ? editorDeck_.hitTestAction(pt) : 0;
+
+    if (nextPad != hoveredPad_ || nextCart != hoveredCart_
+        || nextSlot != hoveredEditorSlot_ || nextAct != hoveredEditorAction_) {
+        hoveredPad_ = nextPad;
+        hoveredCart_ = nextCart;
+        hoveredEditorSlot_ = nextSlot;
+        hoveredEditorAction_ = nextAct;
+        repaint();
+    }
+}
+
+void Atc1Panel::mouseExit(const juce::MouseEvent&) {
+    if (hoveredPad_ != -1 || hoveredCart_ != -1 || hoveredEditorSlot_ != -1 || hoveredEditorAction_ != 0) {
+        hoveredPad_ = -1;
+        hoveredCart_ = -1;
+        hoveredEditorSlot_ = -1;
+        hoveredEditorAction_ = 0;
+        repaint();
+    }
+}
+
+void Atc1Panel::mouseDown(const juce::MouseEvent& e) {
+    const auto pt = toLogical(e.position);
+    const bool menuTrig = isMenuTrigger(e);
+
+    // Top bar EDITOR toggle explicitly ignores Right-click and Alt-click.
+    if (editorToggleRect_.contains(pt)) {
+        if (menuTrig) return;
+        setExpanded(!expanded_, true);
+        return;
+    }
+
+    // Master Output Gain knob (supports unified right/Alt menu + 1:1 drag).
+    if (masterGainRect_.contains(pt)) {
+        if (menuTrig) {
+            openUnifiedMenu("master_gain", masterGainRect_);
+            return;
+        }
+        dragMode_ = DragMode::MasterGain;
+        dragStartY_ = pt.y;
+        dragStartVal_ = snap_.masterGain;
+        beginActiveParamGesture("master_gain");
+        return;
+    }
+
+    // Top bar utility buttons (ignore right/Alt click).
+    if (pt.y < kTopBarH) {
+        if (menuTrig) return;
+        if (bankBtnRect_.contains(pt)) { openBankMenu(); return; }
+        if (patchBannerRect_.contains(pt)) { openPatchMenu(); return; }
+        if (prevBtnRect_.contains(pt)) {
+            repeatStepDir_ = -1;
+            repeatTicks_ = 0;
+            processor_.uiStepProgram(-1);
+            refreshSnapshot();
+            return;
+        }
+        if (nextBtnRect_.contains(pt)) {
+            repeatStepDir_ = 1;
+            repeatTicks_ = 0;
+            processor_.uiStepProgram(1);
+            refreshSnapshot();
+            return;
+        }
+        if (importBtnRect_.contains(pt)) { triggerImportDialog(); return; }
+        if (saveBtnRect_.contains(pt)) { triggerExportDialog(); return; }
+        if (panicBtnRect_.contains(pt)) {
+            releaseAllPerformanceInputs();
+            processor_.uiPanic();
+            refreshSnapshot();
+            return;
+        }
+        return;
+    }
+
+    // Deck 1: Central Q-Knob encoder.
+    if (encoderRect_.contains(pt)) {
+        const auto& sp = atc1::spec(snap_.activeEditParam);
+        if (menuTrig) {
+            openUnifiedMenu(sp.apvtsId, encoderRect_);
+            return;
+        }
+        dragMode_ = DragMode::Encoder;
+        dragStartY_ = pt.y;
+        if (snap_.selectedPad == atc1::PadExitBank) {
+            dragStartVal_ = 0.0f;
+            return;
+        }
+        dragStartVal_ = static_cast<float>(snap_.paramValue(snap_.activeEditParam));
+        beginActiveParamGesture(sp.apvtsId);
+        return;
+    }
+
+    // Deck 1: All 50 pastel membrane switches.
+    for (int i = 0; i < atc1::kNumFrontPads; ++i) {
+        if (!pads_[static_cast<size_t>(i)].rect.contains(pt)) continue;
+        if (menuTrig) {
+            const auto pid = atc1::padToParam(i, (snap_.selectedPad == i) ? snap_.selectedSubPress : 0);
+            if (pid != atc1::ParamId::Count) {
+                openUnifiedMenu(atc1::spec(pid).apvtsId, pads_[static_cast<size_t>(i)].rect);
+            }
+            return;
+        }
+        pressedPad_ = i;
+        if (i == atc1::PadExitBank) {
+            processor_.uiSetHoldExitBank(true);
+            dragMode_ = DragMode::PadHoldExit;
+        }
+        processor_.uiPressPad(i);
+        refreshSnapshot();
+        return;
+    }
+
+    // Deck 2: 1U Visual 4-Cartridge Switcher Bay.
+    for (int i = 0; i < 4; ++i) {
+        if (!cartSlotRects_[static_cast<size_t>(i)].contains(pt)) continue;
+        if (menuTrig) {
+            openUnifiedMenu(atc1::spec(atc1::ParamId::CartridgeType).apvtsId, cartSlotRects_[static_cast<size_t>(i)]);
+            return;
+        }
+        applyDiscreteEditorParam(atc1::ParamId::CartridgeType, i);
+        return;
+    }
+
+    if (semModBarRect_.contains(pt)) {
+        if (menuTrig) {
+            openUnifiedMenu(atc1::spec(atc1::ParamId::SemFilterMode).apvtsId, semModBarRect_);
+            return;
+        }
+        const auto segArea = semModBarRect_.withTrimmedLeft(56.0f).reduced(2.0f, 3.0f);
+        if (segArea.contains(pt)) {
+            const int seg = std::clamp(
+                static_cast<int>(((pt.x - segArea.getX()) / std::max(1.0f, segArea.getWidth())) * 4.0f), 0, 3);
+            applyDiscreteEditorParam(atc1::ParamId::SemFilterMode, seg);
+        }
+        return;
+    }
+
+    if (accent303BarRect_.contains(pt)) {
+        if (menuTrig) {
+            openUnifiedMenu(atc1::spec(atc1::ParamId::Accent303).apvtsId, accent303BarRect_);
+            return;
+        }
+        dragMode_ = DragMode::Accent303Bar;
+        dragStartX_ = pt.x;
+        const float trackX = accent303BarRect_.getX() + 90.0f;
+        const float norm = std::clamp((pt.x - trackX) / 122.0f, 0.0f, 1.0f);
+        beginActiveParamGesture(atc1::spec(atc1::ParamId::Accent303).apvtsId);
+        setActiveParamNorm(norm);
+        refreshSnapshot();
+        return;
+    }
+
+    // Deck 3: Spring-return Pitch Bend Wheel (relative vertical drag, never click-jump!).
+    if (pitchWheelRect_.contains(pt)) {
+        if (menuTrig) return;
+        grabKeyboardFocus();
+        dragMode_ = DragMode::PitchWheel;
+        dragStartY_ = pt.y;
+        dragStartVal_ = snap_.pitchBend;
+        wheelVisualPitch_ = snap_.pitchBend;
+        repaint();
+        return;
+    }
+
+    // Deck 3: Latching Mod Wheel (relative vertical drag).
+    if (modWheelRect_.contains(pt)) {
+        if (menuTrig) return;
+        grabKeyboardFocus();
+        dragMode_ = DragMode::ModWheel;
+        dragStartY_ = pt.y;
+        dragStartVal_ = snap_.modWheel;
+        wheelVisualMod_ = snap_.modWheel;
+        repaint();
+        return;
+    }
+
+    // Deck 3: Playable 49-key synth-action keybed (ignore right/Alt click without stranding active note).
+    if (keybedRect_.contains(pt)) {
+        if (menuTrig) return;
+        grabKeyboardFocus();
+        int vel = 100;
+        const int note = hitTestKeybed(pt, vel);
+        if (note < 0) return;
+        if (activeMouseKey_ >= 0 && activeMouseKey_ != note) {
+            processor_.uiNoteOff(activeMouseKey_);
+        }
+        activeMouseKey_ = note;
+        dragMode_ = DragMode::Keybed;
+        processor_.uiNoteOn(note, vel);
+        repaint();
+        return;
+    }
+
+    // Deck 4: Collapsible Full Parameter Editor.
+    if (!expanded_) return;
+
+    const int actId = editorDeck_.hitTestAction(pt);
+    if (actId != 0) {
+        if (menuTrig) return;
+        if (actId == 1) processor_.uiInitPatch();
+        if (actId == 2) {
+            static uint32_t randSeed = 0xA7C10001u;
+            randSeed = randSeed * 1664525u + 1013904223u;
+            processor_.uiRandomizePatch(randSeed);
+        }
+        refreshSnapshot();
+        return;
+    }
+
+    const int slotIdx = editorDeck_.hitTestSlot(pt);
+    if (slotIdx < 0) return;
+
+    const auto& slot = editorDeck_.slots()[static_cast<size_t>(slotIdx)];
+    const auto& sp = atc1::spec(slot.id);
+
+    if (menuTrig) {
+        openUnifiedMenu(sp.apvtsId, slot.bounds);
+        return;
+    }
+
+    if (sp.kind == atc1::ControlKind::Toggle) {
+        const int cur = snap_.paramValue(slot.id);
+        applyDiscreteEditorParam(slot.id, cur == 0 ? 1 : 0);
+        return;
+    }
+
+    if (sp.kind == atc1::ControlKind::Segmented) {
+        const int seg = editorDeck_.hitTestSegment(slotIdx, pt);
+        if (seg >= 0) {
+            applyDiscreteEditorParam(slot.id, sp.minVal + seg);
+        }
+        return;
+    }
+
+    if (sp.kind == atc1::ControlKind::Menu) {
+        openEditorMenuSlot(slotIdx);
+        return;
+    }
+
+    // ControlKind::Knob -> seed dragStartVal_ from effective value (MidiCcMapping aware), clear override, start 1:1 gesture!
+    dragMode_ = DragMode::EditorKnob;
+    dragEditorSlot_ = slotIdx;
+    dragStartY_ = pt.y;
+    dragStartVal_ = static_cast<float>(snap_.paramValue(slot.id));
+    beginActiveParamGesture(sp.apvtsId);
+    repaint();
+}
+
+void Atc1Panel::mouseDrag(const juce::MouseEvent& e) {
+    if (isMenuTrigger(e)) return;
+    if (dragMode_ == DragMode::None) return;
+    const auto pt = toLogical(e.position);
+    const bool fine = e.mods.isShiftDown();
+
+    if (dragMode_ == DragMode::EditorKnob) {
+        if (dragEditorSlot_ < 0 || dragEditorSlot_ >= static_cast<int>(editorDeck_.slots().size())) return;
+        const auto& slot = editorDeck_.slots()[static_cast<size_t>(dragEditorSlot_)];
+        const auto& sp = atc1::spec(slot.id);
+        const float span = static_cast<float>(std::max(1, sp.maxVal - sp.minVal));
+        const float pxPerFull = fine ? 520.0f : 155.0f;
+        const float deltaVal = ((dragStartY_ - pt.y) / pxPerFull) * span;
+        const int target = atc1::clampParam(sp, juce::roundToInt(dragStartVal_ + deltaVal));
+        setActiveParamNorm(atc1::paramToNorm(sp, target));
+        refreshSnapshot();
+        return;
+    }
+
+    if (dragMode_ == DragMode::Encoder) {
+        const float dy = dragStartY_ - pt.y;
+        encoderAngle_ = 0.35f + dy * 0.03f;
+        if (snap_.selectedPad == atc1::PadExitBank) {
+            const int step = juce::roundToInt(dy / 20.0f);
+            const int prevStep = juce::roundToInt(dragStartVal_);
+            if (step != prevStep) {
+                dragStartVal_ = static_cast<float>(step);
+                processor_.uiStepEncoder(step - prevStep);
+                refreshSnapshot();
+            }
+            return;
+        }
+        const auto& sp = atc1::spec(snap_.activeEditParam);
+        const float span = static_cast<float>(std::max(1, sp.maxVal - sp.minVal));
+        const float pxPerFull = fine ? 520.0f : 160.0f;
+        const int target = atc1::clampParam(sp, juce::roundToInt(dragStartVal_ + (dy / pxPerFull) * span));
+        setActiveParamNorm(atc1::paramToNorm(sp, target));
+        refreshSnapshot();
+        return;
+    }
+
+    if (dragMode_ == DragMode::MasterGain) {
+        const float pxPerFull = fine ? 480.0f : 140.0f;
+        const float next = std::clamp(dragStartVal_ + ((dragStartY_ - pt.y) / pxPerFull) * 1.5f, 0.0f, 1.5f);
+        setActiveParamNorm(next / 1.5f);
+        refreshSnapshot();
+        return;
+    }
+
+    if (dragMode_ == DragMode::Accent303Bar) {
+        const float trackX = accent303BarRect_.getX() + 90.0f;
+        const float norm = std::clamp((pt.x - trackX) / 122.0f, 0.0f, 1.0f);
+        setActiveParamNorm(norm);
+        refreshSnapshot();
+        return;
+    }
+
+    if (dragMode_ == DragMode::PitchWheel) {
+        const float pxPerHalf = fine ? 240.0f : 72.0f;
+        const float val = std::clamp(dragStartVal_ + (dragStartY_ - pt.y) / pxPerHalf, -1.0f, 1.0f);
+        wheelVisualPitch_ = val;
+        processor_.uiSetPitchBend(val);
+        repaint();
+        return;
+    }
+
+    if (dragMode_ == DragMode::ModWheel) {
+        const float pxPerFull = fine ? 340.0f : 115.0f;
+        const float val = std::clamp(dragStartVal_ + (dragStartY_ - pt.y) / pxPerFull, 0.0f, 1.0f);
+        wheelVisualMod_ = val;
+        processor_.uiSetModWheel(val);
+        repaint();
+        return;
+    }
+
+    if (dragMode_ == DragMode::Keybed) {
+        int vel = 100;
+        const int note = hitTestKeybed(pt, vel);
+        // Clean off-keybed glissando release BEFORE mouseUp (fixes sibling off-keybed bug).
+        if (note < 0) {
+            if (activeMouseKey_ >= 0) {
+                processor_.uiNoteOff(activeMouseKey_);
+                activeMouseKey_ = -1;
+                repaint();
+            }
+            return;
+        }
+        if (note != activeMouseKey_) {
+            if (activeMouseKey_ >= 0) {
+                processor_.uiNoteOff(activeMouseKey_);
+            }
+            activeMouseKey_ = note;
+            processor_.uiNoteOn(note, vel);
+            repaint();
+        }
+    }
+}
+
+void Atc1Panel::mouseUp(const juce::MouseEvent&) {
+    repeatStepDir_ = 0;
+    repeatTicks_ = 0;
+
+    if (pressedPad_ >= 0) {
+        if (pressedPad_ == atc1::PadExitBank) {
+            processor_.uiSetHoldExitBank(false);
+        }
+        pressedPad_ = -1;
+    }
+
+    if (dragMode_ == DragMode::PitchWheel) {
+        // Spring-return Pitch Bend snaps cleanly to exact center 8192 (0.0f).
+        wheelVisualPitch_ = 0.0f;
+        processor_.uiSetPitchWheel14(8192);
+    }
+
+    if (dragMode_ == DragMode::Keybed && activeMouseKey_ >= 0) {
+        processor_.uiNoteOff(activeMouseKey_);
+        activeMouseKey_ = -1;
+    }
+
+    endActiveParamGesture();
+    dragMode_ = DragMode::None;
+    dragEditorSlot_ = -1;
+    repaint();
+}
+
+void Atc1Panel::mouseDoubleClick(const juce::MouseEvent& e) {
+    if (isMenuTrigger(e)) return;
+    const auto pt = toLogical(e.position);
+
+    // Clear drag state first so post-double-click drag jitter never snaps the value back.
+    endActiveParamGesture();
+    dragMode_ = DragMode::None;
+    dragEditorSlot_ = -1;
+
+    if (pitchWheelRect_.contains(pt)) {
+        wheelVisualPitch_ = 0.0f;
+        processor_.uiSetPitchWheel14(8192);
+        repaint();
+        return;
+    }
+
+    if (modWheelRect_.contains(pt)) {
+        wheelVisualMod_ = 0.0f;
+        processor_.uiSetModWheelCc1(0);
+        repaint();
+        return;
+    }
+
+    if (masterGainRect_.contains(pt)) {
+        applyMasterGainDiscrete(0.90f);
+        return;
+    }
+
+    if (encoderRect_.contains(pt) && snap_.selectedPad != atc1::PadExitBank) {
+        const auto& sp = atc1::spec(snap_.activeEditParam);
+        applyDiscreteEditorParam(snap_.activeEditParam, sp.defaultVal);
+        return;
+    }
+
+    if (accent303BarRect_.contains(pt)) {
+        applyDiscreteEditorParam(atc1::ParamId::Accent303, 0);
+        return;
+    }
+
+    if (!expanded_) return;
+    const int slotIdx = editorDeck_.hitTestSlot(pt);
+    if (slotIdx < 0) return;
+    const auto& slot = editorDeck_.slots()[static_cast<size_t>(slotIdx)];
+    const auto& sp = atc1::spec(slot.id);
+    if (sp.kind == atc1::ControlKind::Knob) {
+        applyDiscreteEditorParam(slot.id, sp.defaultVal);
+    }
+}
+
+void Atc1Panel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) {
+    if (std::abs(wheel.deltaY) < 1e-4f) return;
+    const auto pt = toLogical(e.position);
+    const int dir = wheel.deltaY > 0.0f ? 1 : -1;
+    const bool fine = e.mods.isShiftDown();
+
+    // Spring-return Pitch Bend Wheel explicitly ignores scroll wheel (never latches!).
+    if (pitchWheelRect_.contains(pt)) {
+        return;
+    }
+
+    // Latching Mod Wheel steps cleanly on scroll wheel (+/-0.05, Shift +/-0.01).
+    if (modWheelRect_.contains(pt)) {
+        const float step = fine ? 0.01f : 0.05f;
+        const float cur = std::clamp(wheelVisualMod_, 0.0f, 1.0f);
+        const float next = std::clamp(cur + static_cast<float>(dir) * step, 0.0f, 1.0f);
+        wheelVisualMod_ = next;
+        processor_.uiSetModWheel(next);
+        repaint();
+        return;
+    }
+
+    // Patch banner wheel-to-step.
+    if (patchBannerRect_.contains(pt)) {
+        processor_.uiStepProgram(-dir);
+        refreshSnapshot();
+        return;
+    }
+
+    // Master Output Gain wheel.
+    if (masterGainRect_.contains(pt)) {
+        const float step = fine ? 0.01f : 0.05f;
+        applyMasterGainDiscrete(snap_.masterGain + static_cast<float>(dir) * step);
+        return;
+    }
+
+    // Central Q-Knob encoder wheel.
+    if (encoderRect_.contains(pt)) {
+        encoderAngle_ += static_cast<float>(dir) * 0.22f;
+        if (snap_.selectedPad == atc1::PadExitBank || snap_.holdExitBank) {
+            processor_.uiStepEncoder(dir);
+            refreshSnapshot();
+            return;
+        }
+        const auto& sp = atc1::spec(snap_.activeEditParam);
+        const int step = fine ? 1 : std::max(1, (sp.maxVal - sp.minVal) / 32);
+        applyDiscreteEditorParam(snap_.activeEditParam, snap_.paramValue(snap_.activeEditParam) + dir * step);
+        return;
+    }
+
+    // 303 Accent bar wheel.
+    if (accent303BarRect_.contains(pt)) {
+        const int step = fine ? 1 : 4;
+        applyDiscreteEditorParam(atc1::ParamId::Accent303, snap_.paramValue(atc1::ParamId::Accent303) + dir * step);
+        return;
+    }
+
+    // Full Editor slot wheel (boundary no-op handled by applyDiscreteEditorParam).
+    if (!expanded_) return;
+    const int slotIdx = editorDeck_.hitTestSlot(pt);
+    if (slotIdx < 0) return;
+    const auto& slot = editorDeck_.slots()[static_cast<size_t>(slotIdx)];
+    const auto& sp = atc1::spec(slot.id);
+    const int cur = snap_.paramValue(slot.id);
+    const int span = sp.maxVal - sp.minVal;
+    const int step = (sp.kind == atc1::ControlKind::Knob && !fine && span > 32) ? std::max(1, span / 32) : 1;
+    applyDiscreteEditorParam(slot.id, cur + dir * step);
+}
+
+void Atc1Panel::syncQwertyKeys(const std::function<bool(int)>& isKeyDown, juce::ModifierKeys mods) {
+    const bool blockNewNotes = mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown();
+    bool changed = false;
+
+    for (size_t i = 0; i < kQwertyCount; ++i) {
+        const auto& entry = kQwertyMap[i];
+        const bool down = isKeyDown(entry.keyCode);
+
+        // Always process noteOff transitions even when Cmd/Ctrl/Alt is held (prevents stuck notes!).
+        if (qwertyHeld_[i] && !down) {
+            qwertyHeld_[i] = false;
+            processor_.uiNoteOff(entry.midiNote);
+            changed = true;
+            continue;
+        }
+
+        if (!qwertyHeld_[i] && down && !blockNewNotes) {
+            qwertyHeld_[i] = true;
+            processor_.uiNoteOn(entry.midiNote, 108);
+            changed = true;
+        }
+    }
+
+    if (changed) {
+        repaint();
+    }
+}
+
+void Atc1Panel::releaseAllPerformanceInputs() {
+    for (size_t i = 0; i < kQwertyCount; ++i) {
+        if (qwertyHeld_[i]) {
+            qwertyHeld_[i] = false;
+            processor_.uiNoteOff(kQwertyMap[i].midiNote);
+        }
+    }
+
+    if (activeMouseKey_ >= 0) {
+        processor_.uiNoteOff(activeMouseKey_);
+        activeMouseKey_ = -1;
+    }
+
+    if (dragMode_ == DragMode::PitchWheel) {
+        wheelVisualPitch_ = 0.0f;
+        processor_.uiSetPitchWheel14(8192);
+        dragMode_ = DragMode::None;
+    }
+
+    if (dragMode_ == DragMode::PadHoldExit) {
+        processor_.uiSetHoldExitBank(false);
+        dragMode_ = DragMode::None;
+    }
+
+    repeatStepDir_ = 0;
+    repeatTicks_ = 0;
+    pressedPad_ = -1;
+}
+
+void Atc1Panel::focusLost(FocusChangeType) {
+    releaseAllPerformanceInputs();
+    endActiveParamGesture();
+    dragMode_ = DragMode::None;
+    dragEditorSlot_ = -1;
+    repaint();
+}
+
+bool Atc1Panel::keyPressed(const juce::KeyPress& key) {
+    if (key == juce::KeyPress::escapeKey) {
+        releaseAllPerformanceInputs();
+        processor_.uiPanic();
+        repaint();
+        return true;
+    }
+    syncQwertyKeys(
+        [](int code) { return juce::KeyPress::isKeyCurrentlyDown(code); },
+        key.getModifiers());
+    return false;
+}
+
+bool Atc1Panel::keyStateChanged(bool) {
+    syncQwertyKeys(
+        [](int code) { return juce::KeyPress::isKeyCurrentlyDown(code); },
+        juce::ModifierKeys::getCurrentModifiers());
+    return false;
+}
+
+} // namespace atc1ui
