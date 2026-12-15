@@ -21,12 +21,7 @@ bool isSlotDimmed(const atc1::ParamSpec& s, const OpenAMAtc1Processor::UiSnapsho
 
 juce::String segmentLabelFor(atc1::ParamId id, int segIdx) {
     const auto& s = atc1::spec(id);
-    const int raw = s.minVal + segIdx;
-    if (id == atc1::ParamId::CartridgeType && kTrademarkFree) {
-        static constexpr const char* kFreeCart[4] = { "24dB", "SVF", "DIOD", "ARP" };
-        return kFreeCart[std::clamp(segIdx, 0, 3)];
-    }
-    return juce::String(atc1::formatValue(s, raw));
+    return juce::String(atc1::formatValue(s, s.minVal + segIdx));
 }
 
 } // namespace
@@ -475,7 +470,7 @@ void Atc1EditorDeck::paintKnobSlot(juce::Graphics& g, const EditorSlot& slot,
         topLbl = "L2 CLK";
     }
     if (s.id == atc1::ParamId::Accent303 && snap.paramValue(atc1::ParamId::CartridgeType) != 2) {
-        topLbl = "303 ACC";
+        topLbl = kTrademarkFree ? "DIODE ACC" : "303 ACC";
     }
     g.setColour(juce::Colour(kColInkLight).withAlpha(dimmed ? 0.52f : 0.94f));
     g.setFont(shortLabelFont());
@@ -579,7 +574,7 @@ void Atc1EditorDeck::paintSegmentedSlot(juce::Graphics& g, const EditorSlot& slo
 
     juce::String header = s.shortLabel;
     if (s.id == atc1::ParamId::SemFilterMode && snap.paramValue(atc1::ParamId::CartridgeType) != 1) {
-        header = "SEM ONLY (SVF MOD)";
+        header = kTrademarkFree ? "SVF ONLY (MOD)" : "SEM ONLY (SVF MOD)";
     }
 
     g.setColour(juce::Colour(kColInkLight).withAlpha(dimmed ? 0.55f : 0.92f));

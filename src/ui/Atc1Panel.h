@@ -33,7 +33,7 @@ public:
 
     // Deterministic mode freezes oscilloscope & meter animation for bit-identical snapshots.
     void setDeterministicSnapshotMode(bool enabled) { deterministicSnapshot_ = enabled; }
-    void refreshSnapshot();
+    void refreshSnapshot(bool forceRepaint = true);
 
     // Performance safety & testable QWERTY seam.
     void syncQwertyKeys(const std::function<bool(int)>& isKeyDown, juce::ModifierKeys mods);
@@ -118,8 +118,13 @@ private:
     void openEditorMenuSlot(int slotIndex);
     void openBankMenu();
     void openPatchMenu();
+    void openSaveExportMenu();
+    void triggerSaveNativeDialog();
     void triggerImportDialog();
     void triggerExportDialog();
+    void triggerExportBankDialog();
+    bool snapshotsDiffer(const OpenAMAtc1Processor::UiSnapshot& a,
+                         const OpenAMAtc1Processor::UiSnapshot& b) const;
 
     int hitTestKeybed(juce::Point<float> logicalPt, int& outVelocity) const;
 
@@ -183,9 +188,11 @@ private:
     float wheelVisualPitch_ = 0.0f;
     float wheelVisualMod_ = 0.0f;
 
-    // Hold-to-repeat on < / > patch step buttons.
+    // Hold-to-repeat on < / > patch step buttons & brief 3-digit LED pad banner.
     int repeatStepDir_ = 0;
     int repeatTicks_ = 0;
+    int ledBannerTicks_ = 0;
+    std::string ledBannerText_;
 
     // Active 1:1 JUCE parameter gesture guard.
     juce::RangedAudioParameter* activeGestureParam_ = nullptr;

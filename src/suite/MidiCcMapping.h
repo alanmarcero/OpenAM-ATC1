@@ -182,6 +182,13 @@ public:
             entry->clearOverride();
     }
 
+    bool hasOverride(juce::StringRef id) const noexcept
+    {
+        if (const auto *entry = find(id))
+            return std::isfinite(entry->binding.load().value);
+        return false;
+    }
+
     void clearPerformance() noexcept
     {
         for (const auto &entry : entries_)

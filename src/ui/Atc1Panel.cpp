@@ -441,7 +441,7 @@ void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
                juce::Rectangle<float>(mx0 + 7.0f, my1 - 14.5f, 180.0f, 13.0f),
                juce::Justification::centredLeft, false);
 
-    const juce::Rectangle<float> subBox(mx1 - 118.0f, my1 - 14.0f, 111.0f, 12.0f);
+    const juce::Rectangle<float> subBox(mx1 - 124.0f, my1 - 14.0f, 118.0f, 12.0f);
     g.setColour(juce::Colour(kColInkLight).withAlpha(0.78f));
     g.drawRect(subBox, 0.85f);
     g.setFont(fontPad(8.6f));
@@ -450,7 +450,7 @@ void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
     g.setColour(juce::Colour(kColWordmarkBlue));
     g.setFont(fontHeader(11.8f));
     g.drawText(brandRightText(),
-               juce::Rectangle<float>(subBox.getX() - 62.0f, my1 - 14.5f, 56.0f, 13.0f),
+               juce::Rectangle<float>(subBox.getX() - 102.0f, my1 - 14.5f, 96.0f, 13.0f),
                juce::Justification::centredRight, false);
 
     // =========================================================================
@@ -515,7 +515,8 @@ void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
     drawSpecPlate({ 86.0f, kCartY + 96.0f, 260.0f, 32.0f },
                   "24 dB/OCT LADDER  //  SELF-OSC > 100", cartridgeAccent(0));
     drawSpecPlate({ 1094.0f, kCartY + 96.0f, 260.0f, 32.0f },
-                  "24 dB/OCT 4075  //  OPEN > 20 kHz", cartridgeAccent(3));
+                  kTrademarkFree ? "24 dB/OCT ARP  //  OPEN > 20 kHz" : "24 dB/OCT 4075  //  OPEN > 20 kHz",
+                  cartridgeAccent(3));
 
     // =========================================================================
     // DECK 3: KEYBOARD & WHEELS CHASSIS + END CHEEKS (y = 440..684)
@@ -599,7 +600,7 @@ void Atc1Panel::paintTopBar(juce::Graphics& g) const {
 
     // Bank selector pill with crisp vector dropdown chevron.
     const juce::String bankShort = (snap_.activeBank < 4)
-        ? ("BANK " + juce::String(snap_.activeBank + 1) + ": " + juce::String(atc1::kCartridgeShort[static_cast<size_t>(snap_.activeBank)]))
+        ? ("BANK " + juce::String(snap_.activeBank + 1) + ": " + juce::String(atc1::cartridgeShortLabel(snap_.activeBank)))
         : "USER BANK";
     drawBarBtn(bankBtnRect_, "", cartridgeAccent(std::min(snap_.activeBank, 3)), false);
     g.setColour(juce::Colour(kColInkLight));
@@ -712,7 +713,10 @@ void Atc1Panel::paintFaceplateDynamic(juce::Graphics& g) const {
     if (snap_.saveArmed) {
         ledText = "SAV";
     }
-    if (!snap_.saveArmed && snap_.selectedPad == atc1::PadExitBank) {
+    if (!snap_.saveArmed && !deterministicSnapshot_ && ledBannerTicks_ > 0 && !ledBannerText_.empty()) {
+        ledText = ledBannerText_;
+    }
+    if (ledText.empty() && snap_.selectedPad == atc1::PadExitBank) {
         char buf[8]{};
         const int num = (snap_.activeBank < 4)
             ? (snap_.activeBank * 128 + snap_.activeSlot + 1)
@@ -720,7 +724,7 @@ void Atc1Panel::paintFaceplateDynamic(juce::Graphics& g) const {
         std::snprintf(buf, sizeof(buf), "%03d", std::clamp(num, 1, 999));
         ledText = buf;
     }
-    if (!snap_.saveArmed && snap_.selectedPad != atc1::PadExitBank) {
+    if (ledText.empty()) {
         ledText = atc1::formatLed3(snap_.activeEditParam, snap_.paramValue(snap_.activeEditParam));
     }
     const bool inEditMode = (snap_.selectedPad != atc1::PadExitBank);
@@ -742,12 +746,15 @@ void Atc1Panel::paintFaceplateDynamic(juce::Graphics& g) const {
         bool ledLit = isSel;
         if (i == atc1::PadSave && snap_.saveArmed) ledLit = true;
         if (i == atc1::PadExitBank && snap_.holdExitBank) ledLit = true;
-        // Toggle waveform/invert/glide pads glow their corner LED whenever enabled!
-        const auto pid0 = atc1::padToParam(i, 0);
-        if (pid0 != atc1::ParamId::Count) {
-            const auto& sp = atc1::spec(pid0);
-            if (sp.kind == atc1::ControlKind::Toggle && snap_.paramValue(pid0) != 0) {
+        // Toggle waveform/invert/glide pads glow their corner LED whenever any sub-toggle is enabled.
+        const int numSub = atc1::padSubPressCount(i);
+        for (int sub = 0; sub < numSub; ++sub) {
+            const auto pid = atc1::padToParam(i, sub);
+            if (pid == atc1::ParamId::Count) continue;
+            const auto& sp = atc1::spec(pid);
+            if (sp.kind == atc1::ControlKind::Toggle && snap_.paramValue(pid) != 0) {
                 ledLit = true;
+                break;
             }
         }
 
@@ -879,9 +886,8 @@ void Atc1Panel::paintCartridgeBayDynamic(juce::Graphics& g) const {
 void Atc1Panel::paintWheelsAndKeybedDynamic(juce::Graphics& g) const {
     // Pitch Bend & Mod Wheel drums with tapered calibration scales and ATC-1 red LED light-pipes.
     const float pitchDisp = (dragMode_ == DragMode::PitchWheel) ? wheelVisualPitch_ : snap_.pitchBend;
-    const float modDisp = (dragMode_ == DragMode::ModWheel) ? wheelVisualMod_ : snap_.modWheel;
     drawAtcWheel(g, pitchWheelRect_, pitchDisp, true, dragMode_ == DragMode::PitchWheel, "PITCH");
-    drawAtcWheel(g, modWheelRect_, modDisp, false, dragMode_ == DragMode::ModWheel, "MOD");
+    drawAtcWheel(g, modWheelRect_, wheelVisualMod_, false, dragMode_ == DragMode::ModWheel, "MOD");
 
     // Sculpted 49-key synth-action keybed (white keys first, then glossy piano-black sharps).
     for (const auto& k : whiteKeys_) {
@@ -994,29 +1000,63 @@ void Atc1Panel::resized() {
     repaint();
 }
 
-void Atc1Panel::refreshSnapshot() {
+bool Atc1Panel::snapshotsDiffer(const OpenAMAtc1Processor::UiSnapshot& a,
+                                const OpenAMAtc1Processor::UiSnapshot& b) const {
+    if (a.params != b.params) return true;
+    if (std::abs(a.masterGain - b.masterGain) > 1e-4f) return true;
+    if (a.activeBank != b.activeBank || a.activeSlot != b.activeSlot || a.bankPatchCount != b.bankPatchCount) return true;
+    if (a.patchName != b.patchName) return true;
+    if (a.selectedPad != b.selectedPad || a.selectedSubPress != b.selectedSubPress || a.activeEditParam != b.activeEditParam) return true;
+    if (a.holdExitBank != b.holdExitBank || a.saveArmed != b.saveArmed || a.compareActive != b.compareActive) return true;
+    if (std::abs(a.pitchBend - b.pitchBend) > 1e-4f || std::abs(a.modWheel - b.modWheel) > 1e-4f) return true;
+    if (a.heldNotesLo != b.heldNotesLo || a.heldNotesHi != b.heldNotesHi) return true;
+    if (a.isLearningCc != b.isLearningCc || a.learningParamId != b.learningParamId) return true;
+    if (a.editorExpanded != b.editorExpanded || a.stateRevision != b.stateRevision || a.ccRevision != b.ccRevision) return true;
+    if (deterministicSnapshot_) return false;
+    if (a.midiLedLit != b.midiLedLit) return true;
+    if (std::abs(a.peakL - b.peakL) > 0.005f || std::abs(a.peakR - b.peakR) > 0.005f) return true;
+    for (size_t i = 0; i < a.scope.size(); ++i) {
+        if (std::abs(a.scope[i] - b.scope[i]) > 0.008f) return true;
+    }
+    return false;
+}
+
+void Atc1Panel::refreshSnapshot(bool forceRepaint) {
     const auto next = processor_.getUiSnapshot();
+    bool dirty = forceRepaint || snapshotsDiffer(snap_, next);
     if (next.stateRevision != lastSeenStateRev_) {
         lastSeenStateRev_ = next.stateRevision;
+        dirty = true;
         if (next.editorExpanded != expanded_) {
             setExpanded(next.editorExpanded, true);
         }
     }
     if (dragMode_ != DragMode::ModWheel && std::abs(next.modWheel - snap_.modWheel) > 1e-4f) {
         wheelVisualMod_ = next.modWheel;
+        dirty = true;
     }
     snap_ = next;
-    repaint();
+    if (dirty) {
+        repaint();
+    }
 }
 
 void Atc1Panel::timerCallback() {
+    bool bannerEnded = false;
+    if (ledBannerTicks_ > 0) {
+        --ledBannerTicks_;
+        if (ledBannerTicks_ == 0) {
+            ledBannerText_.clear();
+            bannerEnded = true;
+        }
+    }
     if (repeatStepDir_ != 0) {
         ++repeatTicks_;
         if (repeatTicks_ > 12 && (repeatTicks_ % 3 == 0)) {
             processor_.uiStepProgram(repeatStepDir_);
         }
     }
-    refreshSnapshot();
+    refreshSnapshot(bannerEnded);
 }
 
 void Atc1Panel::beginActiveParamGesture(const juce::String& apvtsId) {
@@ -1141,8 +1181,8 @@ void Atc1Panel::openPatchMenu() {
 void Atc1Panel::triggerImportDialog() {
     auto home = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
     auto start = home.getChildFile("Downloads").isDirectory() ? home.getChildFile("Downloads") : home;
-    auto* fc = new juce::FileChooser("Import ATC-1 Patches (.syx, .mid, .zip)", start,
-                                     "*.syx;*.mid;*.zip", true, false, &pfio::window(*this));
+    auto* fc = new juce::FileChooser("Import ATC-1 Patches (.atc1, .syx, .mid, .zip)", start,
+                                     "*.atc1;*.syx;*.mid;*.zip", true, false, &pfio::window(*this));
     juce::Component::SafePointer<Atc1Panel> safe(this);
     fc->launchAsync(
         juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
@@ -1153,7 +1193,56 @@ void Atc1Panel::triggerImportDialog() {
                 juce::String summary;
                 safe->processor_.importSysexOrMidiFiles(files, summary);
                 safe->refreshSnapshot();
-                pdlg::message(*safe, "IMPORT SYSEX / MIDI", summary);
+                pdlg::message(*safe, "IMPORT PATCHES", summary);
+            }
+            juce::MessageManager::callAsync([fc] { delete fc; });
+        });
+}
+
+void Atc1Panel::openSaveExportMenu() {
+    juce::PopupMenu menu;
+    menu.addItem(1, "Save Native Preset (.atc1) to User Bank...");
+    menu.addSeparator();
+    menu.addItem(2, "Export Single Patch (.syx)...");
+    menu.addItem(3, "Export Current Bank (128 patches, .syx)...");
+    menu.addSeparator();
+    menu.addItem(4, "Open Patches Folder");
+
+    juce::Component::SafePointer<Atc1Panel> safe(this);
+    menu.showMenuAsync(
+        juce::PopupMenu::Options()
+            .withTargetScreenArea(logicalToScreenRect(saveBtnRect_))
+            .withDeletionCheck(*this),
+        [safe](int res) {
+            if (safe == nullptr || res <= 0) return;
+            if (res == 1) { safe->triggerSaveNativeDialog(); return; }
+            if (res == 2) { safe->triggerExportDialog(); return; }
+            if (res == 3) { safe->triggerExportBankDialog(); return; }
+            if (res == 4) { pfio::open(safe->processor_.getStorageFolder()); }
+        });
+}
+
+void Atc1Panel::triggerSaveNativeDialog() {
+    const auto dir = processor_.getStorageFolder();
+    dir.createDirectory();
+    const auto suggested = dir.getChildFile(
+        juce::File::createLegalFileName(snap_.patchName.isEmpty() ? "User_Patch" : snap_.patchName) + ".atc1");
+
+    auto* fc = new juce::FileChooser("Save Native OpenAM-ATC1 Preset (.atc1)", suggested,
+                                     "*.atc1", true, false, &pfio::window(*this));
+    juce::Component::SafePointer<Atc1Panel> safe(this);
+    fc->launchAsync(
+        juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+            | juce::FileBrowserComponent::warnAboutOverwriting,
+        [fc, safe](const juce::FileChooser& chooser) {
+            const auto out = chooser.getResult();
+            if (safe != nullptr && out != juce::File{}) {
+                const bool ok = safe->processor_.saveNativePresetFile(out, out.getFileNameWithoutExtension());
+                safe->processor_.reloadUserBank();
+                safe->refreshSnapshot();
+                if (!ok) {
+                    pdlg::message(*safe, "SAVE FAILED", "Could not write native preset file to selected location.");
+                }
             }
             juce::MessageManager::callAsync([fc] { delete fc; });
         });
@@ -1165,7 +1254,7 @@ void Atc1Panel::triggerExportDialog() {
     const auto suggested = dir.getChildFile(
         juce::File::createLegalFileName(snap_.patchName.isEmpty() ? "ATC1_Patch" : snap_.patchName) + ".syx");
 
-    auto* fc = new juce::FileChooser("Export Authentic ATC-1 SysEx (.syx)", suggested,
+    auto* fc = new juce::FileChooser("Export Authentic ATC-1 Single Patch (.syx)", suggested,
                                      "*.syx", true, false, &pfio::window(*this));
     juce::Component::SafePointer<Atc1Panel> safe(this);
     fc->launchAsync(
@@ -1181,6 +1270,34 @@ void Atc1Panel::triggerExportDialog() {
                 }
                 if (ok && caveat.isNotEmpty()) {
                     pdlg::message(*safe, "EXPORTED .SYX (HARDWARE NOTE)", caveat);
+                }
+            }
+            juce::MessageManager::callAsync([fc] { delete fc; });
+        });
+}
+
+void Atc1Panel::triggerExportBankDialog() {
+    const auto dir = processor_.getStorageFolder();
+    dir.createDirectory();
+    const int bankNum = std::clamp(snap_.activeBank, 0, 3) + 1;
+    const auto suggested = dir.getChildFile("ATC1_Bank_" + juce::String(bankNum) + ".syx");
+
+    auto* fc = new juce::FileChooser("Export Authentic ATC-1 128-Patch Bank (.syx)", suggested,
+                                     "*.syx", true, false, &pfio::window(*this));
+    juce::Component::SafePointer<Atc1Panel> safe(this);
+    fc->launchAsync(
+        juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+            | juce::FileBrowserComponent::warnAboutOverwriting,
+        [fc, safe](const juce::FileChooser& chooser) {
+            const auto out = chooser.getResult();
+            if (safe != nullptr && out != juce::File{}) {
+                juce::String caveat;
+                const bool ok = safe->processor_.exportCurrentBankSysex(out, caveat);
+                if (!ok) {
+                    pdlg::message(*safe, "EXPORT FAILED", "Could not write Bank SysEx file to selected location.");
+                }
+                if (ok && caveat.isNotEmpty()) {
+                    pdlg::message(*safe, "EXPORTED BANK .SYX (HARDWARE NOTE)", caveat);
                 }
             }
             juce::MessageManager::callAsync([fc] { delete fc; });
@@ -1294,7 +1411,7 @@ void Atc1Panel::mouseDown(const juce::MouseEvent& e) {
             return;
         }
         if (importBtnRect_.contains(pt)) { triggerImportDialog(); return; }
-        if (saveBtnRect_.contains(pt)) { triggerExportDialog(); return; }
+        if (saveBtnRect_.contains(pt)) { openSaveExportMenu(); return; }
         if (panicBtnRect_.contains(pt)) {
             releaseAllPerformanceInputs();
             processor_.uiPanic();
@@ -1318,7 +1435,11 @@ void Atc1Panel::mouseDown(const juce::MouseEvent& e) {
             return;
         }
         dragStartVal_ = static_cast<float>(snap_.paramValue(snap_.activeEditParam));
+        const bool hadCcOverride = processor_.midiCc().hasOverride(sp.apvtsId);
         beginActiveParamGesture(sp.apvtsId);
+        if (hadCcOverride) {
+            setActiveParamNorm(atc1::paramToNorm(sp, static_cast<int>(dragStartVal_)));
+        }
         return;
     }
 
@@ -1339,6 +1460,12 @@ void Atc1Panel::mouseDown(const juce::MouseEvent& e) {
         }
         processor_.uiPressPad(i);
         refreshSnapshot();
+        const char* banner = atc1::padSelectBannerLed3(i, snap_.selectedSubPress);
+        if (banner != nullptr && !deterministicSnapshot_) {
+            ledBannerText_ = banner;
+            ledBannerTicks_ = 20;
+            repaint();
+        }
         return;
     }
 
@@ -1474,7 +1601,11 @@ void Atc1Panel::mouseDown(const juce::MouseEvent& e) {
     dragEditorSlot_ = slotIdx;
     dragStartY_ = pt.y;
     dragStartVal_ = static_cast<float>(snap_.paramValue(slot.id));
+    const bool hadCcOverride = processor_.midiCc().hasOverride(sp.apvtsId);
     beginActiveParamGesture(sp.apvtsId);
+    if (hadCcOverride) {
+        setActiveParamNorm(atc1::paramToNorm(sp, static_cast<int>(dragStartVal_)));
+    }
     repaint();
 }
 
@@ -1498,6 +1629,7 @@ void Atc1Panel::mouseDrag(const juce::MouseEvent& e) {
     }
 
     if (dragMode_ == DragMode::Encoder) {
+        ledBannerTicks_ = 0;
         const float dy = dragStartY_ - pt.y;
         encoderAngle_ = 0.35f + dy * 0.03f;
         if (snap_.selectedPad == atc1::PadExitBank) {
@@ -1576,7 +1708,12 @@ void Atc1Panel::mouseDrag(const juce::MouseEvent& e) {
     }
 }
 
-void Atc1Panel::mouseUp(const juce::MouseEvent&) {
+void Atc1Panel::mouseUp(const juce::MouseEvent& e) {
+    // Releasing secondary/right-click must not cancel an active left-button keybed drag.
+    if (e.mods.isPopupMenu() && dragMode_ == DragMode::Keybed) {
+        return;
+    }
+
     repeatStepDir_ = 0;
     repeatTicks_ = 0;
 
@@ -1689,8 +1826,17 @@ void Atc1Panel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheel
         return;
     }
 
+    // Single-mouse Hold EXIT/BANK + scroll wheel jumps +/-128 banks like hardware.
+    if (dragMode_ == DragMode::PadHoldExit) {
+        encoderAngle_ += static_cast<float>(dir) * 0.22f;
+        processor_.uiStepEncoder(dir);
+        refreshSnapshot();
+        return;
+    }
+
     // Central Q-Knob encoder wheel.
     if (encoderRect_.contains(pt)) {
+        ledBannerTicks_ = 0;
         encoderAngle_ += static_cast<float>(dir) * 0.22f;
         if (snap_.selectedPad == atc1::PadExitBank || snap_.holdExitBank) {
             processor_.uiStepEncoder(dir);

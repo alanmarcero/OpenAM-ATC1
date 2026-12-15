@@ -303,6 +303,30 @@ void runAllUiInvariants(const juce::File& tempStorage) {
     }
     check(textOverflows == 0, "Worst-case GlyphArrangement::getStringWidth passes for all 71 controls + 2U LED");
 
+    // Verify EVERY character produced by formatLed3 and padSelectBannerLed3 has a visible 7-segment glyph!
+    int missing7Seg = 0;
+    for (const auto& sp : atc1::allParams()) {
+        for (int v = sp.minVal; v <= sp.maxVal; ++v) {
+            const auto led = atc1::formatLed3(sp.id, v);
+            for (char ch : led) {
+                if (ch != ' ' && atc1ui::sevenSegMaskForChar(ch) == 0u) {
+                    std::printf("  MISSING 7-SEG GLYPH: '%c' in '%s' (%s)\n", ch, led.c_str(), sp.apvtsId);
+                    ++missing7Seg;
+                }
+            }
+        }
+    }
+    for (int pad = 0; pad < atc1::kNumFrontPads; ++pad) {
+        for (int sub = 0; sub < atc1::padSubPressCount(pad); ++sub) {
+            if (const char* b = atc1::padSelectBannerLed3(pad, sub)) {
+                for (size_t k = 0; b[k] != '\0'; ++k) {
+                    if (b[k] != ' ' && atc1ui::sevenSegMaskForChar(b[k]) == 0u) ++missing7Seg;
+                }
+            }
+        }
+    }
+    check(missing7Seg == 0, "Every character in formatLed3 & padSelectBannerLed3 has a non-blank 7-seg glyph");
+
     // -------------------------------------------------------------------------
     // 2. True EVERY-Control-Slot Mouse Sweep + Strict 1:1 GestureRecorder
     // -------------------------------------------------------------------------
@@ -511,6 +535,20 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         check(proc.getUiSnapshot().paramValue(atc1::ParamId::VcfResonance) == 90,
               "Remapped CC 105 visibly updates vcf_res effective value in UiSnapshot");
 
+        // Clicking a MIDI-CC-overridden knob must NOT snap back to the stale APVTS value!
+        {
+            size_t resSlot = 0;
+            for (size_t i = 0; i < slots.size(); ++i) {
+                if (slots[i].id == atc1::ParamId::VcfResonance) { resSlot = i; break; }
+            }
+            panel.refreshSnapshot();
+            const auto rc = panel.logicalToComponent(slots[resSlot].knobBounds.getCentre());
+            panel.mouseDown(makeMouseEvent(panel, rc, juce::ModifierKeys::leftButtonModifier));
+            panel.mouseUp(makeMouseEvent(panel, rc, juce::ModifierKeys(), 1, rc));
+            check(proc.getUiSnapshot().paramValue(atc1::ParamId::VcfResonance) == 90,
+                  "Clicking a MIDI-CC-overridden knob preserves CC value without snapping back");
+        }
+
         // Hardened state round-trip: dirty APVTS flush (WITHOUT processBlock!), Unassigned CC, Learned CC, Lock, editorExpanded sync!
         proc.uiSetParam(atc1::ParamId::Osc1Pw, 77);
         proc.setEditorExpanded(false);
@@ -541,6 +579,126 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         proc.midiCc().assignCc("vcf_res", 106);
         proc.setEditorExpanded(true);
         panel.setExpanded(true, false);
+
+        // 3b. Headless MIDI Program Change, Bank Select (CC 0 + CC 32), Post-PC CC preservation, Live SysEx & Bank SysEx Tx.
+        {
+            OpenAMAtc1Processor headless;
+            headless.setTestStorageFolder(tempStorage);
+            headless.prepareToPlay(48000.0, 256);
+
+            // NO editor open: CC 32 = 2 (Bank 3: 303), PC 5 -> getStateInformation -> restore!
+            juce::MidiBuffer pcBuf;
+            pcBuf.addEvent(juce::MidiMessage::controllerEvent(1, 32, 2), 0);
+            pcBuf.addEvent(juce::MidiMessage::programChange(1, 5), 4);
+            pumpAudio(headless, 2, 256, &pcBuf);
+
+            juce::MemoryBlock headlessBlob;
+            headless.getStateInformation(headlessBlob);
+
+            OpenAMAtc1Processor restored;
+            restored.setTestStorageFolder(tempStorage);
+            restored.prepareToPlay(48000.0, 256);
+            restored.setStateInformation(headlessBlob.getData(), static_cast<int>(headlessBlob.getSize()));
+            const auto rSnap = restored.getUiSnapshot();
+            check(rSnap.activeBank == 2 && rSnap.activeSlot == 5 && rSnap.paramValue(atc1::ParamId::CartridgeType) == 2,
+                  "Headless MIDI Program Change (no editor open) survives getStateInformation/setStateInformation");
+
+            // CC 0 = 2 followed by CC 32 = 0 must select Bank 3 (index 2), NOT clobber back to Bank 1!
+            juce::MidiBuffer msbFirst;
+            msbFirst.addEvent(juce::MidiMessage::controllerEvent(1, 0, 2), 0);
+            msbFirst.addEvent(juce::MidiMessage::controllerEvent(1, 32, 0), 2);
+            msbFirst.addEvent(juce::MidiMessage::programChange(1, 3), 4);
+            pumpAudio(headless, 2, 256, &msbFirst);
+            const auto msbSnap = headless.getUiSnapshot();
+            check(msbSnap.activeBank == 2 && msbSnap.activeSlot == 3,
+                  "Bank Select CC 0 = 2 followed by CC 32 = 0 selects Bank 3 cleanly");
+
+            // MIDI PC followed by CC 105 = 120 before getUiSnapshot() must preserve CC 105 = 120!
+            juce::MidiBuffer pcThenCc;
+            pcThenCc.addEvent(juce::MidiMessage::programChange(1, 10), 0);
+            pcThenCc.addEvent(juce::MidiMessage::controllerEvent(1, 105, 120), 16);
+            pumpAudio(headless, 2, 256, &pcThenCc);
+            check(headless.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == 120,
+                  "MIDI CC arriving after audio-thread Program Change is preserved on reconciliation");
+
+            // Live incoming single-patch MIDI SysEx updates UI & saved state!
+            atc1::Patch liveSyx = atc1::makeInitPatch(3);
+            liveSyx.set(atc1::ParamId::VcfCutoff, 117);
+            liveSyx.set(atc1::ParamId::VcfResonance, 83);
+            const auto syxVec = atc1::encodeSingleSysex(liveSyx, 3, 7);
+            juce::MidiBuffer syxIn;
+            syxIn.addEvent(juce::MidiMessage::createSysExMessage(syxVec.data() + 1, static_cast<int>(syxVec.size() - 2)), 0);
+            pumpAudio(headless, 2, 256, &syxIn);
+            const auto syxSnap = headless.getUiSnapshot();
+            check(syxSnap.paramValue(atc1::ParamId::VcfCutoff) == 117
+                  && syxSnap.paramValue(atc1::ParamId::VcfResonance) == 83
+                  && syxSnap.paramValue(atc1::ParamId::CartridgeType) == 3,
+                  "Live incoming MIDI SysEx reconciles into APVTS & UiSnapshot");
+
+            // Native .atc1 preset save preserves ALL plugin extensions on User Bank reload!
+            headless.uiSetParam(atc1::ParamId::CartridgeType, 1);
+            headless.uiSetParam(atc1::ParamId::SemFilterMode, 2);
+            headless.uiSetParam(atc1::ParamId::ExtInThru, 1);
+            headless.uiSetParam(atc1::ParamId::Accent303, 88);
+            headless.uiSetParam(atc1::ParamId::NotePriority, 2);
+            headless.uiSetParam(atc1::ParamId::ModWheelDepth, -50);
+            headless.uiSetParam(atc1::ParamId::Lfo1KeySync, 1);
+            check(headless.saveCurrentToUserBank("Test Sem Ext"), "Native .atc1 saveCurrentToUserBank succeeds");
+            headless.uiSelectProgram(OpenAMAtc1Processor::kUserBankIndex, 0);
+            const auto uSnap = headless.getUiSnapshot();
+            check(uSnap.paramValue(atc1::ParamId::CartridgeType) == 1
+                  && uSnap.paramValue(atc1::ParamId::SemFilterMode) == 2
+                  && uSnap.paramValue(atc1::ParamId::ExtInThru) == 1
+                  && uSnap.paramValue(atc1::ParamId::Accent303) == 88
+                  && uSnap.paramValue(atc1::ParamId::NotePriority) == 2
+                  && uSnap.paramValue(atc1::ParamId::ModWheelDepth) == -50
+                  && uSnap.paramValue(atc1::ParamId::Lfo1KeySync) == 1,
+                  "Native .atc1 User Bank preset preserves cartridge, SEM mode, EXT IN, 303 Accent & extensions");
+
+            // ZIP import with __MACOSX AppleDouble junk skips junk & loads valid patch cleanly!
+            {
+                const auto zipFile = tempStorage.getChildFile("test_macos_pack.zip");
+                const auto junkFile = tempStorage.getChildFile("junk_tmp.syx");
+                const auto realFile = tempStorage.getChildFile("real_tmp.syx");
+                const uint8_t junkBytes[16] = { 0x00, 0x05, 0x16, 0x07, 1, 2, 3, 4 };
+                junkFile.replaceWithData(junkBytes, sizeof(junkBytes));
+                realFile.replaceWithData(syxVec.data(), syxVec.size());
+                juce::ZipFile::Builder zb;
+                zb.addFile(junkFile, 0, "__MACOSX/._real_tmp.syx");
+                zb.addFile(realFile, 0, "nested/real_tmp.syx");
+                {
+                    juce::FileOutputStream zos(zipFile);
+                    zb.writeToStream(zos, nullptr);
+                }
+                junkFile.deleteFile();
+                realFile.deleteFile();
+
+                juce::Array<juce::File> toImport;
+                toImport.add(zipFile);
+                juce::String sum;
+                const bool impOk = headless.importSysexOrMidiFiles(toImport, sum);
+                check(impOk && headless.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == 117,
+                      "ZIP import skips __MACOSX AppleDouble entries and auditions nested valid .syx");
+            }
+
+            // Armed SAVE + EXIT/BANK emits authentic 8,202-byte F0 00 00 4D 02 00 ... F7 SysEx dump!
+            headless.uiPressPad(atc1::PadSave);
+            headless.uiPressPad(atc1::PadExitBank);
+            juce::AudioBuffer<float> txAudio(2, 256);
+            txAudio.clear();
+            juce::MidiBuffer txMidi;
+            headless.processBlock(txAudio, txMidi);
+            bool gotBankSyx = false;
+            for (const auto meta : txMidi) {
+                const auto m = meta.getMessage();
+                if (m.isSysEx() && m.getRawDataSize() == static_cast<int>(atc1::kBankDumpBytes)
+                    && m.getRawData()[1] == 0x00 && m.getRawData()[2] == 0x00 && m.getRawData()[3] == 0x4D
+                    && m.getRawData()[4] == 0x02 && m.getRawData()[5] == 0x00) {
+                    gotBankSyx = true;
+                }
+            }
+            check(gotBankSyx, "Armed SAVE + EXIT/BANK emits authentic 8,202-byte 00 00 4D bank SysEx");
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -752,6 +910,12 @@ void runAllUiInvariants(const juce::File& tempStorage) {
 
             panel.mouseDown(makeMouseEvent(panel, pC4, juce::ModifierKeys::leftButtonModifier));
             pumpAudio(proc, 2, 256);
+            // Right-click down+up while holding left keybed drag must NOT cancel held note!
+            panel.mouseDown(makeMouseEvent(panel, pC4, juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::rightButtonModifier));
+            panel.mouseUp(makeMouseEvent(panel, pC4, juce::ModifierKeys::rightButtonModifier, 1, pC4));
+            pumpAudio(proc, 2, 256);
+            check(isBitSet(60, proc.heldNotesLo(), proc.heldNotesHi()),
+                  "Right-click press/release during active keybed drag never strands or cancels held note");
             panel.mouseDown(makeMouseEvent(panel, pE4, juce::ModifierKeys::leftButtonModifier));
             pumpAudio(proc, 2, 256);
             check(!isBitSet(60, proc.heldNotesLo(), proc.heldNotesHi()) && isBitSet(64, proc.heldNotesLo(), proc.heldNotesHi()),
@@ -837,6 +1001,45 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                 check(!isBitSet(64, proc.heldNotesLo(), proc.heldNotesHi()),
                       "Destroying editor while QWERTY 'E' held releases MIDI 64");
             }
+
+            // 4e. UI Keyboard, QWERTY, Wheels & Panic MUST work even when MidiChannel = 2!
+            {
+                proc.uiSetParam(atc1::ParamId::MidiChannel, 2);
+                pumpAudio(proc, 1, 256);
+
+                // External MIDI ch 1 is ignored; external ch 2 plays.
+                juce::MidiBuffer ch1Msg, ch2Msg, ch2Off;
+                ch1Msg.addEvent(juce::MidiMessage::noteOn(1, 60, juce::uint8(100)), 0);
+                pumpAudio(proc, 2, 256, &ch1Msg);
+                check(!isBitSet(60, proc.heldNotesLo(), proc.heldNotesHi()),
+                      "External MIDI ch 1 filtered when MidiChannel = 2");
+                ch2Msg.addEvent(juce::MidiMessage::noteOn(2, 60, juce::uint8(100)), 0);
+                pumpAudio(proc, 2, 256, &ch2Msg);
+                check(isBitSet(60, proc.heldNotesLo(), proc.heldNotesHi()),
+                      "External MIDI ch 2 plays when MidiChannel = 2");
+                ch2Off.addEvent(juce::MidiMessage::noteOff(2, 60), 0);
+                pumpAudio(proc, 2, 256, &ch2Off);
+
+                // Internal UI QWERTY, Pitch Wheel, Mod Wheel & MIDI Panic bypass channel filter!
+                ed->syncQwertyKeys([](int c) { return c == 'Q'; }, juce::ModifierKeys());
+                proc.uiSetPitchBend(0.6f);
+                proc.uiSetModWheel(0.5f);
+                const auto stCh2 = pumpAudio(proc, 4, 256);
+                check(isBitSet(60, proc.heldNotesLo(), proc.heldNotesHi()) && stCh2.peak > 0.01f
+                      && proc.pitchBendNow() > 0.4f && proc.modWheelNow() > 0.4f,
+                      "UI QWERTY, Pitch Wheel & Mod Wheel work even when MidiChannel = 2");
+
+                proc.uiPanic();
+                proc.uiResetAllControllers();
+                ed->syncQwertyKeys([](int) { return false; }, juce::ModifierKeys());
+                pumpAudio(proc, 2, 256);
+                check(proc.heldNotesLo() == 0 && proc.heldNotesHi() == 0
+                      && std::abs(proc.pitchBendNow()) < 0.01f && proc.modWheelNow() < 0.01f,
+                      "UI MIDI Panic & Reset All Controllers work even when MidiChannel = 2");
+
+                proc.uiSetParam(atc1::ParamId::MidiChannel, 0);
+                pumpAudio(proc, 1, 256);
+            }
         }
     }
 
@@ -882,11 +1085,14 @@ void renderScreenshots(const juce::File& outDir, const juce::File& tempStorage) 
     proc.uiSelectProgram(1, 0); // Bank 2 SEM
     proc.uiSetParam(atc1::ParamId::CartridgeType, 1);
     proc.uiSetParam(atc1::ParamId::SemFilterMode, 1); // BP
+    proc.uiSetParam(atc1::ParamId::VcfCutoff, 72);    // Audible singing midrange BP peak for visible scope & meter
+    proc.uiSetParam(atc1::ParamId::Env2Attack, 0);
+    proc.uiSetParam(atc1::ParamId::Env2Sustain, 127);
     proc.uiSetModWheel(0.72f);
     proc.uiNoteOn(48, 110);
     proc.uiNoteOn(52, 105);
     proc.uiNoteOn(55, 100);
-    pumpAudio(proc, 8, 256);
+    pumpAudio(proc, 10, 256);
     ed->setDeterministicSnapshotMode(false);
     savePng(renderPanelImage(*ed, 1440, 1184, 1.0f), outDir.getChildFile("lit.png"));
     ed->setDeterministicSnapshotMode(true);

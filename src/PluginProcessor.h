@@ -108,11 +108,13 @@ public:
     juce::String getBankName(int bankIndex) const;
     juce::String getPatchName(int bankIndex, int slotIndex) const;
     bool saveCurrentToUserBank(const juce::String& name);
+    bool saveNativePresetFile(const juce::File& file, const juce::String& nameOverride = {});
     bool importSysexOrMidiFiles(const juce::Array<juce::File>& files, juce::String& outSummary);
     bool exportCurrentPatchSysex(const juce::File& file, juce::String& outCaveat);
     bool exportCurrentBankSysex(const juce::File& file, juce::String& outCaveat);
     bool hasHardwareSysexCaveats(juce::String& outNote) const;
     void reloadUserBank();
+    void reconcilePendingAudioChanges() const;
 
     // Test & storage hooks (overridable in headless tests so ~/Documents is never touched).
     juce::File getStorageFolder() const;
@@ -144,8 +146,7 @@ private:
         PitchWheel14,
         ModWheelCc1,
         Panic,
-        ResetAllControllers,
-        SendBankSysex
+        ResetAllControllers
     };
 
     struct UiCommand {
@@ -160,12 +161,13 @@ private:
     void loadEmbeddedFactoryBanks();
     void seedNativeCcMappings();
     void pushCommand(UiCommand cmd);
-    void drainUiCommands(juce::MidiBuffer& midiOut);
-    void handleMidiMessage(const juce::MidiMessage& msg);
+    void drainUiCommands();
+    void handleMidiMessage(const juce::MidiMessage& msg, bool bypassChannelFilter = false);
     void syncEffectiveParamsToEngine();
     void applyPatchToState(const atc1::Patch& patch, int bankIndex, int slotIndex,
                            const juce::String& name, bool respectLocks, bool resetEnvs);
     void enqueueAudioPatch(const atc1::Patch& patch, bool resetEnvs);
+    void enqueueBankSysexTransmit();
     bool isGlobalParam(atc1::ParamId id) const;
 
     juce::AudioProcessorValueTreeState apvts_;
@@ -178,7 +180,10 @@ private:
     // Pure C++17 synth engine (audio thread owned after prepareToPlay).
     atc1::Atc1Engine engine_;
     std::vector<float> extInScratch_;
+    juce::MidiBuffer outgoingMidi_;
     double sampleRate_ = 48000.0;
+    int bankSelectMsb_ = 0;
+    int bankSelectLsb_ = 0;
     int pendingBankSelect_ = 0;
     int modWheelMsb_ = 0;
     int modWheelLsb_ = 0;
@@ -193,6 +198,20 @@ private:
     atc1::Patch pendingPatch_{};
     bool pendingResetEnvs_ = false;
     std::atomic<bool> hasPendingPatch_{ false };
+
+    // Non-blocking SpinLock handoff for authentic MIDI SysEx bank dump transmission.
+    juce::SpinLock txSysexLock_;
+    std::array<uint8_t, atc1::kBankDumpBytes> txSysexBuf_{};
+    size_t txSysexLen_ = 0;
+    std::atomic<bool> hasTxSysex_{ false };
+
+    // Non-blocking SpinLock handoff for audio-thread MIDI PC / SysEx -> APVTS reconciliation.
+    mutable juce::SpinLock audioPendingLock_;
+    atc1::Patch audioPendingPatch_{};
+    int audioPendingBank_ = 0;
+    int audioPendingSlot_ = 0;
+    bool audioPendingIsSysex_ = false;
+    std::atomic<bool> hasAudioPendingPatch_{ false };
 
     // Immutable 4x128 embedded factory banks + user bank protected by bankMutex_ (UI/state thread only).
     std::array<std::array<atc1::Patch, atc1::kBankPatchCount>, kFactoryBankCount> factoryBanks_{};
@@ -225,8 +244,6 @@ private:
     std::atomic<float> peakL_{ 0.0f };
     std::atomic<float> peakR_{ 0.0f };
     std::atomic<int> midiLedCountdown_{ 0 };
-    std::atomic<int> audioProgramChangePending_{ -1 };
-    std::atomic<int> audioBankChangePending_{ 0 };
     std::array<std::atomic<float>, kScopePoints> scopeAtomic_{};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenAMAtc1Processor)

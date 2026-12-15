@@ -44,32 +44,33 @@ uint8_t charToSegMask(char c) {
         case '2':           return 0x5B;
         case '3':           return 0x4F;
         case '4':           return 0x66;
-        case '5': case 'S': return 0x6D;
+        case '5': case 'S': case 's': return 0x6D;
         case '6':           return 0x7D;
         case '7':           return 0x07;
         case '8':           return 0x7F;
         case '9':           return 0x6F;
-        case 'A':           return 0x77;
+        case 'A': case 'a': return 0x77;
         case 'b': case 'B': return 0x7C;
         case 'C':           return 0x39;
         case 'c':           return 0x58;
         case 'd': case 'D': return 0x5E;
-        case 'E':           return 0x79;
-        case 'F':           return 0x71;
-        case 'G':           return 0x3D;
+        case 'E': case 'e': return 0x79;
+        case 'F': case 'f': return 0x71;
+        case 'G': case 'g': return 0x3D;
         case 'H':           return 0x76;
         case 'h':           return 0x74;
         case 'i':           return 0x04;
-        case 'L':           return 0x38;
-        case 'n':           return 0x54;
+        case 'K': case 'k': return 0x75;
+        case 'L': case 'l': return 0x38;
+        case 'n': case 'N': return 0x54;
         case 'o':           return 0x5C;
-        case 'P':           return 0x73;
+        case 'P': case 'p': return 0x73;
         case 'r': case 'R': return 0x50;
         case 't': case 'T': return 0x78;
-        case 'U': case 'V': return 0x3E;
+        case 'U': case 'V': case 'v': return 0x3E;
         case 'u':           return 0x1C;
-        case 'W':           return 0x3E;
-        case 'Y':           return 0x6E;
+        case 'W': case 'w': return 0x3E;
+        case 'Y': case 'y': return 0x6E;
         case '-':           return 0x40;
         case '+':           return 0x70;
         case '_':           return 0x08;
@@ -228,13 +229,20 @@ const char* cartridgeBadgeTitle(int cartIndex) {
 }
 
 const char* cartridgeBadgeSub(int cartIndex) {
-    static constexpr const char* kSub[4] = {
+    static constexpr const char* kAuth[4] = {
         "24 dB TRANSISTOR LADDER",
         "12 dB STATE VARIABLE",
         "18 dB DIODE + ACCENT",
         "24 dB 4075 RESONATOR"
     };
-    return kSub[std::clamp(cartIndex, 0, 3)];
+    static constexpr const char* kFree[4] = {
+        "24 dB TRANSISTOR LADDER",
+        "12 dB STATE VARIABLE",
+        "18 dB DIODE + ACCENT",
+        "24 dB ARP RESONATOR"
+    };
+    const int i = std::clamp(cartIndex, 0, 3);
+    return kTrademarkFree ? kFree[i] : kAuth[i];
 }
 
 juce::Image makeAnodizedGrainTile(int sizePx, int64_t seed) {
@@ -330,6 +338,10 @@ void drawJewelLed(juce::Graphics& g, float cx, float cy, float radius, bool lit,
     // Crisp specular pinpoint.
     g.setColour(juce::Colours::white.withAlpha(0.85f));
     g.fillEllipse(cx - radius * 0.45f, cy - radius * 0.45f, radius * 0.48f, radius * 0.48f);
+}
+
+uint8_t sevenSegMaskForChar(char c) {
+    return charToSegMask(c);
 }
 
 void drawSevenSegDisplay(juce::Graphics& g, juce::Rectangle<float> bezel,

@@ -9,12 +9,7 @@
 
 namespace atc1ui {
 
-#if defined(OPENAM_ATC1_TRADEMARK_FREE) && (OPENAM_ATC1_TRADEMARK_FREE != 0)
-inline constexpr bool kTrademarkFree = true;
-#endif
-#if !defined(OPENAM_ATC1_TRADEMARK_FREE) || (OPENAM_ATC1_TRADEMARK_FREE == 0)
-inline constexpr bool kTrademarkFree = false;
-#endif
+inline constexpr bool kTrademarkFree = atc1::kTrademarkFree;
 
 // Render palette measured from Black Classic Studio Electronics ATC-1 reference photos.
 inline constexpr uint32_t kColChassis      = 0xff17191e;
@@ -61,6 +56,7 @@ void drawRackScrew(juce::Graphics& g, float cx, float cy, float radius, float an
 void drawJewelLed(juce::Graphics& g, float cx, float cy, float radius, bool lit,
                   juce::Colour litColour = juce::Colour(kColLedLit));
 
+uint8_t sevenSegMaskForChar(char c);
 void drawSevenSegDisplay(juce::Graphics& g, juce::Rectangle<float> bezel,
                          const std::string& text3,
                          bool editDot0, bool editDot1, bool midiDot);
