@@ -295,6 +295,51 @@ void OpenAMAtc1Processor::enqueueBankSysexTransmit() {
     hasTxSysex_.store(true, std::memory_order_release);
 }
 
+void OpenAMAtc1Processor::pushAudioPendingEvent(const AudioPendingEvent& ev) noexcept {
+    const auto scope = audioPendingFifo_.write(1);
+    if (scope.blockSize1 > 0) {
+        audioPendingRing_[static_cast<size_t>(scope.startIndex1)] = ev;
+        return;
+    }
+    if (scope.blockSize2 > 0) {
+        audioPendingRing_[static_cast<size_t>(scope.startIndex2)] = ev;
+        return;
+    }
+    // Queue full (e.g., headless host firing >16 PCs without polling): publish into wait-free 3-slot triple buffer.
+    audioOverflowSlots_[static_cast<size_t>(audioOverflowWriteIdx_)] = ev;
+    const int prev = audioOverflowExchange_.exchange(audioOverflowWriteIdx_ | 0x04, std::memory_order_acq_rel);
+    audioOverflowWriteIdx_ = prev & 0x03;
+}
+
+void OpenAMAtc1Processor::discardPendingAudioChanges() const {
+    if (audioPendingFifo_.getNumReady() <= 0
+        && (audioOverflowExchange_.load(std::memory_order_acquire) & 0x04) == 0) {
+        return;
+    }
+    auto* self = const_cast<OpenAMAtc1Processor*>(this);
+    const juce::ScopedLock readGuard(self->audioPendingReadMutex_);
+    auto trackSeq = [&](const AudioPendingEvent& ev) {
+        if (ev.bankSlotSeq > self->lastAppliedBankSlotSeq_) {
+            self->lastAppliedBankSlotSeq_ = ev.bankSlotSeq;
+        }
+    };
+    const int ready = self->audioPendingFifo_.getNumReady();
+    if (ready > 0) {
+        const auto scope = self->audioPendingFifo_.read(ready);
+        for (int i = 0; i < scope.blockSize1; ++i) {
+            trackSeq(self->audioPendingRing_[static_cast<size_t>(scope.startIndex1 + i)]);
+        }
+        for (int i = 0; i < scope.blockSize2; ++i) {
+            trackSeq(self->audioPendingRing_[static_cast<size_t>(scope.startIndex2 + i)]);
+        }
+    }
+    if ((self->audioOverflowExchange_.load(std::memory_order_acquire) & 0x04) != 0) {
+        const int prev = self->audioOverflowExchange_.exchange(self->audioOverflowReadIdx_, std::memory_order_acq_rel);
+        self->audioOverflowReadIdx_ = prev & 0x03;
+        trackSeq(self->audioOverflowSlots_[static_cast<size_t>(self->audioOverflowReadIdx_)]);
+    }
+}
+
 void OpenAMAtc1Processor::drainUiCommands() {
     const int ready = cmdFifo_.getNumReady();
     if (ready <= 0) return;
@@ -401,8 +446,10 @@ void OpenAMAtc1Processor::handleMidiMessage(const juce::MidiMessage& msg, bool b
         const int prog = std::clamp(msg.getProgramChangeNumber(), 0, static_cast<int>(atc1::kBankPatchCount) - 1);
         const int bank = std::clamp(pendingBankSelect_, 0, kFactoryBankCount - 1);
         const auto& src = factoryBanks_[static_cast<size_t>(bank)][static_cast<size_t>(prog)];
-        // Respect locked parameters right on the audio thread (atomic isLocked, zero alloc).
-        atc1::Patch filtered = src;
+        // Respect locked parameters right on the audio thread (atomic isLocked, zero heap alloc).
+        atc1::Patch filtered;
+        filtered.raw = src.raw;
+        filtered.params = src.params;
         for (const auto& s : atc1::allParams()) {
             const size_t idx = static_cast<size_t>(s.id);
             if (isGlobalParam(s.id) || midiCc_.isLocked(s.apvtsId)) {
@@ -415,14 +462,12 @@ void OpenAMAtc1Processor::handleMidiMessage(const juce::MidiMessage& msg, bool b
             }
         }
         engine_.loadPatch(filtered, false);
-        const juce::SpinLock::ScopedTryLockType guard(audioPendingLock_);
-        if (guard.isLocked()) {
-            audioPendingPatch_ = filtered;
-            audioPendingBank_ = bank;
-            audioPendingSlot_ = prog;
-            audioPendingIsSysex_ = false;
-            hasAudioPendingPatch_.store(true, std::memory_order_release);
-        }
+        ++audioEventSeq_;
+        audioLastPcSeq_ = audioEventSeq_;
+        audioLastPcBank_ = bank;
+        audioLastPcSlot_ = prog;
+        pushAudioPendingEvent({ filtered.raw, filtered.params, audioEventSeq_, audioLastPcSeq_,
+                                audioLastPcBank_, audioLastPcSlot_, bank, prog, false });
         return;
     }
 
@@ -451,14 +496,9 @@ void OpenAMAtc1Processor::handleMidiMessage(const juce::MidiMessage& msg, bool b
                     }
                 }
                 engine_.loadPatch(decoded, false);
-                const juce::SpinLock::ScopedTryLockType guard(audioPendingLock_);
-                if (guard.isLocked()) {
-                    audioPendingPatch_ = decoded;
-                    audioPendingBank_ = bHint;
-                    audioPendingSlot_ = sHint;
-                    audioPendingIsSysex_ = true;
-                    hasAudioPendingPatch_.store(true, std::memory_order_release);
-                }
+                ++audioEventSeq_;
+                pushAudioPendingEvent({ decoded.raw, decoded.params, audioEventSeq_, audioLastPcSeq_,
+                                        audioLastPcBank_, audioLastPcSlot_, bHint, sHint, true });
             }
         }
         return;
@@ -539,17 +579,21 @@ void OpenAMAtc1Processor::handleMidiMessage(const juce::MidiMessage& msg, bool b
         return;
     }
 
-    // Standard unmapped fallback CCs: CC 5 Glide Time, CC 7 Volume, CC 65 Glide On/Off.
+    // Standard unmapped fallback CCs routed through MidiCcMapping runtime overrides so
+    // engine_ (via syncEffectiveParamsToEngine) and UiSnapshot stay synchronized & reset on CC 121.
     if (cc == 5) {
-        engine_.setParam(atc1::ParamId::GlideTime, val);
+        midiCc_.setRuntimeOverride(atc1::spec(atc1::ParamId::GlideTime).apvtsId,
+                                   static_cast<float>(std::clamp(val, 0, 127)));
         return;
     }
     if (cc == 7) {
-        engine_.setParam(atc1::ParamId::PatchVolume, val);
+        midiCc_.setRuntimeOverride(atc1::spec(atc1::ParamId::PatchVolume).apvtsId,
+                                   static_cast<float>(std::clamp(val, 0, 127)));
         return;
     }
     if (cc == 65) {
-        engine_.setParam(atc1::ParamId::GlideOn, val >= 64 ? 1 : 0);
+        midiCc_.setRuntimeOverride(atc1::spec(atc1::ParamId::GlideOn).apvtsId,
+                                   val >= 64 ? 1.0f : 0.0f);
     }
 }
 
@@ -698,6 +742,7 @@ void OpenAMAtc1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
 
 void OpenAMAtc1Processor::applyPatchToState(const atc1::Patch& patch, int bankIndex, int slotIndex,
                                             const juce::String& name, bool respectLocks, bool resetEnvs) {
+    discardPendingAudioChanges();
     pushingProgram_.store(true, std::memory_order_release);
 
     atc1::Patch merged = patch;
@@ -793,22 +838,59 @@ juce::String OpenAMAtc1Processor::getPatchName(int bankIndex, int slotIndex) con
 }
 
 void OpenAMAtc1Processor::reconcilePendingAudioChanges() const {
-    if (!hasAudioPendingPatch_.load(std::memory_order_acquire)) return;
+    if (audioPendingFifo_.getNumReady() <= 0
+        && (audioOverflowExchange_.load(std::memory_order_acquire) & 0x04) == 0) {
+        return;
+    }
 
     auto* self = const_cast<OpenAMAtc1Processor*>(this);
-    atc1::Patch pending{};
-    int bank = 0;
-    int slot = 0;
-    bool isSysex = false;
+    AudioPendingEvent latest{};
+    bool hasAny = false;
+    bool hasBankSlotUpdate = false;
+    int latestBank = 0;
+    int latestSlot = 0;
     {
-        const juce::SpinLock::ScopedLockType guard(self->audioPendingLock_);
-        if (!self->hasAudioPendingPatch_.load(std::memory_order_relaxed)) return;
-        pending = self->audioPendingPatch_;
-        bank = self->audioPendingBank_;
-        slot = self->audioPendingSlot_;
-        isSysex = self->audioPendingIsSysex_;
-        self->hasAudioPendingPatch_.store(false, std::memory_order_release);
+        const juce::ScopedLock readGuard(self->audioPendingReadMutex_);
+        auto consume = [&](const AudioPendingEvent& ev) {
+            if (!hasAny || ev.seq >= latest.seq) {
+                latest = ev;
+                hasAny = true;
+            }
+            if (ev.bankSlotSeq > self->lastAppliedBankSlotSeq_) {
+                self->lastAppliedBankSlotSeq_ = ev.bankSlotSeq;
+                hasBankSlotUpdate = true;
+                latestBank = ev.bank;
+                latestSlot = ev.slot;
+            }
+        };
+        const int ready = self->audioPendingFifo_.getNumReady();
+        if (ready > 0) {
+            const auto scope = self->audioPendingFifo_.read(ready);
+            for (int i = 0; i < scope.blockSize1; ++i) {
+                consume(self->audioPendingRing_[static_cast<size_t>(scope.startIndex1 + i)]);
+            }
+            for (int i = 0; i < scope.blockSize2; ++i) {
+                consume(self->audioPendingRing_[static_cast<size_t>(scope.startIndex2 + i)]);
+            }
+        }
+        if ((self->audioOverflowExchange_.load(std::memory_order_acquire) & 0x04) != 0) {
+            const int prev = self->audioOverflowExchange_.exchange(self->audioOverflowReadIdx_, std::memory_order_acq_rel);
+            self->audioOverflowReadIdx_ = prev & 0x03;
+            consume(self->audioOverflowSlots_[static_cast<size_t>(self->audioOverflowReadIdx_)]);
+        }
     }
+    if (!hasAny) return;
+
+    atc1::Patch pending{};
+    pending.raw = latest.raw;
+    pending.params = latest.params;
+    const int safeBank = std::clamp(latest.isSysex ? latest.sysexBank : latest.bank, 0, kFactoryBankCount - 1);
+    const int safeSlot = std::clamp(latest.isSysex ? latest.sysexSlot : latest.slot, 0, static_cast<int>(atc1::kBankPatchCount) - 1);
+    pending.sourceBank = safeBank;
+    pending.sourceSlot = safeSlot;
+    pending.name = latest.isSysex
+        ? atc1::factoryPatchName(safeBank, safeSlot)
+        : self->factoryBanks_[static_cast<size_t>(safeBank)][static_cast<size_t>(safeSlot)].name;
 
     self->pushingProgram_.store(true, std::memory_order_release);
     {
@@ -837,9 +919,9 @@ void OpenAMAtc1Processor::reconcilePendingAudioChanges() const {
         self->currentPatchName_ = juce::String(pending.name.empty() ? "Live SysEx" : pending.name);
     }
 
-    if (!isSysex) {
-        self->activeBank_.store(std::clamp(bank, 0, kTotalBanks - 1), std::memory_order_relaxed);
-        self->activeSlot_.store(std::max(0, slot), std::memory_order_relaxed);
+    if (hasBankSlotUpdate) {
+        self->activeBank_.store(std::clamp(latestBank, 0, kTotalBanks - 1), std::memory_order_relaxed);
+        self->activeSlot_.store(std::max(0, latestSlot), std::memory_order_relaxed);
     }
     self->saveArmed_.store(false, std::memory_order_relaxed);
     self->pushingProgram_.store(false, std::memory_order_release);
@@ -1090,6 +1172,10 @@ void OpenAMAtc1Processor::uiInitPatch() {
         midiCc_.valueFor(rawParams_[static_cast<size_t>(atc1::ParamId::CartridgeType)])));
     atc1::Patch p = atc1::makeInitPatch(cart);
     applyPatchToState(p, activeBank_.load(), activeSlot_.load(), "Init Patch", true, true);
+}
+
+void OpenAMAtc1Processor::uiSendBankSysex() {
+    enqueueBankSysexTransmit();
 }
 
 void OpenAMAtc1Processor::uiRandomizePatch(uint32_t seed) {
@@ -1370,6 +1456,7 @@ void OpenAMAtc1Processor::setStateInformation(const void* data, int sizeInBytes)
 
     // Support direct raw APVTS state fallback if ever passed by a host test.
     if (root.hasType("PARAMS")) {
+        discardPendingAudioChanges();
         auto cleaned = root.createCopy();
         stripSuiteChildren(cleaned);
         apvts_.replaceState(cleaned);
@@ -1380,6 +1467,7 @@ void OpenAMAtc1Processor::setStateInformation(const void* data, int sizeInBytes)
     }
 
     if (!root.hasType("OpenAMAtc1State")) return;
+    discardPendingAudioChanges();
 
     activeBank_.store(std::clamp(static_cast<int>(root.getProperty("activeBank", 0)), 0, kTotalBanks - 1),
                       std::memory_order_relaxed);

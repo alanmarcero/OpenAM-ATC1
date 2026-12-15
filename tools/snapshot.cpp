@@ -13,6 +13,7 @@
 #include <cstring>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -268,6 +269,48 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         }
     }
     check(slotOverlaps == 0, "Zero pairwise overlap across all 71 editor control slots");
+
+    // Verify GLOBAL & SYSEX Bank/Patch readout + INIT / RAND / SYX DUMP action buttons have zero overlap & pass text-fit.
+    {
+        const auto& actions = deck.actionButtons();
+        const auto bpRect = deck.bankPatchBounds();
+        const auto bpPill = deck.bankPatchPillBounds();
+        check(actions.size() == 3, "GLOBAL & SYSEX exposes 3 action buttons (INIT, RAND, SYX DUMP)");
+        check(!bpRect.isEmpty() && !bpPill.isEmpty(), "GLOBAL & SYSEX exposes non-empty Bank/Patch readout bounds");
+
+        int utilOverlaps = 0;
+        for (const auto& sl : slots) {
+            if (bpRect.reduced(0.5f).intersects(sl.bounds.reduced(0.5f))) ++utilOverlaps;
+            for (const auto& a : actions) {
+                if (a.bounds.reduced(0.5f).intersects(sl.bounds.reduced(0.5f))) ++utilOverlaps;
+            }
+        }
+        for (size_t i = 0; i < actions.size(); ++i) {
+            if (bpRect.reduced(0.5f).intersects(actions[i].bounds.reduced(0.5f))) ++utilOverlaps;
+            for (size_t j = i + 1; j < actions.size(); ++j) {
+                if (actions[i].bounds.reduced(0.5f).intersects(actions[j].bounds.reduced(0.5f))) ++utilOverlaps;
+            }
+        }
+        check(utilOverlaps == 0, "Zero overlap between Bank/Patch readout, 3 GLOBAL action buttons, and 71 slots");
+
+        int utilTextOverflows = 0;
+        for (const auto& a : actions) {
+            const float w = juce::GlyphArrangement::getStringWidth(atc1ui::Atc1EditorDeck::actionButtonFont(), a.label);
+            if (w > a.bounds.getWidth() - 2.0f) {
+                std::printf("  TEXT FIT WARN: action '%s' w=%.1f > btnW=%.1f\n", a.label.toRawUTF8(), w, a.bounds.getWidth());
+                ++utilTextOverflows;
+            }
+        }
+        for (int b = 0; b < OpenAMAtc1Processor::kTotalBanks; ++b) {
+            const auto txt = atc1ui::Atc1EditorDeck::bankPatchReadoutText(b, 127);
+            const float w = juce::GlyphArrangement::getStringWidth(atc1ui::Atc1EditorDeck::valuePillFont(), txt);
+            if (w > bpPill.getWidth() - 2.0f) {
+                std::printf("  TEXT FIT WARN: bankPatch '%s' w=%.1f > pillW=%.1f\n", txt.toRawUTF8(), w, bpPill.getWidth());
+                ++utilTextOverflows;
+            }
+        }
+        check(utilTextOverflows == 0, "GLOBAL & SYSEX action buttons and Bank/Patch readout pass text-fit");
+    }
 
     // Worst-case GlyphArrangement text-fit across all 71 slots & 2U 3-digit LED.
     int textOverflows = 0;
@@ -698,6 +741,158 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                 }
             }
             check(gotBankSyx, "Armed SAVE + EXIT/BANK emits authentic 8,202-byte 00 00 4D bank SysEx");
+
+            // Deck 4 GLOBAL & SYSEX "SYX DUMP" button emits authentic 8,202-byte bank SysEx via MouseEvent!
+            {
+                juce::Rectangle<float> syxBtnRect;
+                for (const auto& a : deck.actionButtons()) {
+                    if (a.actionId == 3) {
+                        syxBtnRect = a.bounds;
+                        break;
+                    }
+                }
+                check(!syxBtnRect.isEmpty(), "GLOBAL & SYSEX SYX DUMP button rect found");
+                const auto spPt = panel.logicalToComponent(syxBtnRect.getCentre());
+                panel.mouseDown(makeMouseEvent(panel, spPt, juce::ModifierKeys::leftButtonModifier));
+                panel.mouseUp(makeMouseEvent(panel, spPt, juce::ModifierKeys(), 1, spPt));
+
+                juce::AudioBuffer<float> uiTxAudio(2, 256);
+                uiTxAudio.clear();
+                juce::MidiBuffer uiTxMidi;
+                proc.processBlock(uiTxAudio, uiTxMidi);
+                bool gotUiSyx = false;
+                for (const auto meta : uiTxMidi) {
+                    const auto m = meta.getMessage();
+                    if (m.isSysEx() && m.getRawDataSize() == static_cast<int>(atc1::kBankDumpBytes)
+                        && m.getRawData()[1] == 0x00 && m.getRawData()[2] == 0x00 && m.getRawData()[3] == 0x4D
+                        && m.getRawData()[4] == 0x02 && m.getRawData()[5] == 0x00) {
+                        gotUiSyx = true;
+                    }
+                }
+                check(gotUiSyx, "Deck 4 SYX DUMP button emits authentic 8,202-byte 00 00 4D bank SysEx");
+            }
+
+            // 3c. Fallback CC 5 (Glide Time), CC 7 (Patch Volume), CC 65 (Glide On/Off) UI/Engine sync & CC 121 / UI edit reset.
+            {
+                headless.uiInitPatch();
+                headless.uiSetParam(atc1::ParamId::GlideTime, 12);
+                headless.uiSetParam(atc1::ParamId::PatchVolume, 110);
+                headless.uiSetParam(atc1::ParamId::GlideOn, 0);
+                headless.uiSetParam(atc1::ParamId::Env2Attack, 0);
+                headless.uiSetParam(atc1::ParamId::Env2Sustain, 127);
+                pumpAudio(headless, 2, 256);
+
+                juce::MidiBuffer fbCc;
+                fbCc.addEvent(juce::MidiMessage::controllerEvent(1, 5, 91), 0);
+                fbCc.addEvent(juce::MidiMessage::controllerEvent(1, 7, 42), 2);
+                fbCc.addEvent(juce::MidiMessage::controllerEvent(1, 65, 127), 4);
+                pumpAudio(headless, 2, 256, &fbCc);
+                const auto fbSnap = headless.getUiSnapshot();
+                check(fbSnap.paramValue(atc1::ParamId::GlideTime) == 91
+                      && fbSnap.paramValue(atc1::ParamId::PatchVolume) == 42
+                      && fbSnap.paramValue(atc1::ParamId::GlideOn) == 1
+                      && headless.midiCc().hasOverride("glide_time")
+                      && headless.midiCc().hasOverride("patch_vol")
+                      && headless.midiCc().hasOverride("glide_on"),
+                      "Fallback CC 5, CC 7, CC 65 sync cleanly into MidiCcMapping overrides and UiSnapshot");
+
+                // Audio engine honors CC 7 = 0 silence & CC 121 restores APVTS volume + Glide overrides.
+                juce::MidiBuffer muteCc;
+                muteCc.addEvent(juce::MidiMessage::noteOn(1, 60, juce::uint8(110)), 0);
+                muteCc.addEvent(juce::MidiMessage::controllerEvent(1, 7, 0), 2);
+                const auto mutedStats = pumpAudio(headless, 8, 256, &muteCc);
+                check(mutedStats.rms < 0.002 && headless.getUiSnapshot().paramValue(atc1::ParamId::PatchVolume) == 0,
+                      "Fallback CC 7 = 0 silences engine and shows 0 in UiSnapshot");
+
+                juce::MidiBuffer rstCc;
+                rstCc.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 0);
+                const auto restoredStats = pumpAudio(headless, 8, 256, &rstCc);
+                const auto rstSnap = headless.getUiSnapshot();
+                check(restoredStats.rms > 0.02
+                      && rstSnap.paramValue(atc1::ParamId::GlideTime) == 12
+                      && rstSnap.paramValue(atc1::ParamId::PatchVolume) == 110
+                      && rstSnap.paramValue(atc1::ParamId::GlideOn) == 0
+                      && !headless.midiCc().hasOverride("glide_time")
+                      && !headless.midiCc().hasOverride("patch_vol")
+                      && !headless.midiCc().hasOverride("glide_on"),
+                      "CC 121 cleanly resets fallback CC 5/7/65 overrides in both engine and UiSnapshot");
+
+                // Direct UI edit clears fallback override cleanly without snap-back.
+                juce::MidiBuffer cc5Only;
+                cc5Only.addEvent(juce::MidiMessage::controllerEvent(1, 5, 77), 0);
+                pumpAudio(headless, 1, 256, &cc5Only);
+                check(headless.getUiSnapshot().paramValue(atc1::ParamId::GlideTime) == 77,
+                      "Fallback CC 5 = 77 updates UiSnapshot before direct UI edit");
+                headless.uiSetParam(atc1::ParamId::GlideTime, 33);
+                pumpAudio(headless, 1, 256);
+                check(headless.getUiSnapshot().paramValue(atc1::ParamId::GlideTime) == 33
+                      && !headless.midiCc().hasOverride("glide_time"),
+                      "Direct UI edit clears fallback CC 5 override cleanly");
+
+                // Remapping CC 5 to vcf_cutoff suppresses fallback GlideTime.
+                headless.midiCc().assignCc("vcf_cutoff", 5);
+                juce::MidiBuffer remap5;
+                remap5.addEvent(juce::MidiMessage::controllerEvent(1, 5, 99), 0);
+                pumpAudio(headless, 1, 256, &remap5);
+                check(headless.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == 99
+                      && headless.getUiSnapshot().paramValue(atc1::ParamId::GlideTime) == 33,
+                      "Mapped CC 5 overrides fallback without double-triggering GlideTime");
+                headless.midiCc().assignCc("vcf_cutoff", 105);
+                headless.uiPanic();
+                pumpAudio(headless, 2, 256);
+            }
+
+            // 3d. Wait-free SPSC AudioPendingEvent queue: burst PC + Live SysEx & concurrent getStateInformation().
+            {
+                juce::MidiBuffer burst;
+                burst.addEvent(juce::MidiMessage::controllerEvent(1, 32, 0), 0);
+                burst.addEvent(juce::MidiMessage::programChange(1, 1), 2);
+                burst.addEvent(juce::MidiMessage::controllerEvent(1, 32, 1), 4);
+                burst.addEvent(juce::MidiMessage::programChange(1, 9), 6);
+                burst.addEvent(juce::MidiMessage::controllerEvent(1, 32, 3), 8);
+                burst.addEvent(juce::MidiMessage::programChange(1, 14), 10);
+                burst.addEvent(juce::MidiMessage::createSysExMessage(syxVec.data() + 1, static_cast<int>(syxVec.size() - 2)), 12);
+                pumpAudio(headless, 1, 256, &burst);
+
+                const auto burstSnap = headless.getUiSnapshot();
+                check(burstSnap.activeBank == 3 && burstSnap.activeSlot == 14
+                      && burstSnap.paramValue(atc1::ParamId::VcfCutoff) == 117
+                      && burstSnap.paramValue(atc1::ParamId::VcfResonance) == 83,
+                      "SPSC AudioPendingEvent queue reconciles multi-PC burst + trailing live SysEx cleanly");
+
+                // Concurrent getStateInformation() contention must NEVER drop the final audio-thread Program Change.
+                std::atomic<bool> stopStateLoop{ false };
+                std::thread stateHammer([&]() {
+                    juce::MemoryBlock mb;
+                    while (!stopStateLoop.load(std::memory_order_acquire)) {
+                        mb.reset();
+                        headless.getStateInformation(mb);
+                    }
+                });
+                for (int step = 0; step < 12; ++step) {
+                    juce::MidiBuffer stepPc;
+                    stepPc.addEvent(juce::MidiMessage::controllerEvent(1, 32, step % 4), 0);
+                    stepPc.addEvent(juce::MidiMessage::programChange(1, 20 + step), 4);
+                    pumpAudio(headless, 1, 256, &stepPc);
+                }
+                stopStateLoop.store(true, std::memory_order_release);
+                stateHammer.join();
+
+                const auto finalSnap = headless.getUiSnapshot();
+                check(finalSnap.activeBank == (11 % 4) && finalSnap.activeSlot == 31,
+                      "Wait-free SPSC queue never drops Program Change under concurrent getStateInformation() contention");
+
+                // 40 headless Program Changes with ZERO intermediate polls (> 16 FIFO capacity) must retain exact #40!
+                for (int step = 0; step < 40; ++step) {
+                    juce::MidiBuffer overPc;
+                    overPc.addEvent(juce::MidiMessage::controllerEvent(1, 32, step % 4), 0);
+                    overPc.addEvent(juce::MidiMessage::programChange(1, 40 + step), 4);
+                    pumpAudio(headless, 1, 256, &overPc);
+                }
+                const auto overSnap = headless.getUiSnapshot();
+                check(overSnap.activeBank == (39 % 4) && overSnap.activeSlot == 79,
+                      "Overflow triple buffer preserves exact 40th headless Program Change beyond FIFO capacity");
+            }
         }
     }
 
@@ -821,6 +1016,25 @@ void runAllUiInvariants(const juce::File& tempStorage) {
             prevMw = proc.modWheelNow();
         }
         check(monoInc, "Mod Wheel 3 scroll ticks accumulate monotonically");
+
+        // Scroll-then-drag continuity: scroll 3 ticks without processBlock/refreshSnapshot, then click-drag up must NOT jump back!
+        {
+            panel.mouseDoubleClick(makeMouseEvent(panel, mwC, juce::ModifierKeys::leftButtonModifier, 2));
+            pumpAudio(proc, 3, 256);
+            panel.refreshSnapshot();
+            for (int t = 0; t < 3; ++t) {
+                juce::MouseWheelDetails mwScroll{};
+                mwScroll.deltaY = 1.0f;
+                panel.mouseWheelMove(makeMouseEvent(panel, mwC, juce::ModifierKeys()), mwScroll);
+            }
+            // Deliberately do NOT call pumpAudio or refreshSnapshot before starting drag!
+            panel.mouseDown(makeMouseEvent(panel, mwC, juce::ModifierKeys::leftButtonModifier));
+            panel.mouseDrag(makeMouseEvent(panel, { mwC.x, mwC.y - 23.0f }, juce::ModifierKeys::leftButtonModifier, 1, mwC));
+            panel.mouseUp(makeMouseEvent(panel, { mwC.x, mwC.y - 23.0f }, juce::ModifierKeys(), 1, mwC));
+            pumpAudio(proc, 2, 256);
+            check(proc.modWheelNow() > 0.30f,
+                  "Mod Wheel scroll-then-drag seeds from wheelVisualMod_ without jumping back to stale snap_.modWheel");
+        }
 
         // Host CC 1 = 100 updates UI wheel, CC 121 resets to 0.0.
         {

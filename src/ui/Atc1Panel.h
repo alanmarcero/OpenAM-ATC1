@@ -117,7 +117,7 @@ private:
     void openUnifiedMenu(const juce::String& apvtsId, juce::Rectangle<float> logicalAnchor);
     void openEditorMenuSlot(int slotIndex);
     void openBankMenu();
-    void openPatchMenu();
+    void openPatchMenu(juce::Rectangle<float> logicalAnchor);
     void openSaveExportMenu();
     void triggerSaveNativeDialog();
     void triggerImportDialog();

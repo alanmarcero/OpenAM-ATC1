@@ -189,6 +189,22 @@ public:
         return false;
     }
 
+    // Lock-free runtime override for unmapped standard MIDI CCs (e.g., CC 5, CC 7, CC 65).
+    bool setRuntimeOverride(juce::StringRef id, float value) noexcept
+    {
+        if (!std::isfinite(value))
+            return false;
+        auto *entry = find(id);
+        if (entry == nullptr)
+            return false;
+        const auto rng = entry->parameter.getNormalisableRange();
+        const float clamped = std::clamp(value, rng.start, rng.end);
+        auto previous = entry->binding.load();
+        while (!entry->binding.compare_exchange_weak(previous, {previous.cc, clamped})) {}
+        revision_.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+
     void clearPerformance() noexcept
     {
         for (const auto &entry : entries_)

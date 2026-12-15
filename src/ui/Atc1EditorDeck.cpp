@@ -30,6 +30,17 @@ Atc1EditorDeck::Atc1EditorDeck() {
     buildLayout();
 }
 
+juce::String Atc1EditorDeck::bankPatchReadoutText(int activeBank, int activeSlot) {
+    const int clampedBank = std::clamp(activeBank, 0, OpenAMAtc1Processor::kTotalBanks - 1);
+    const int clampedSlot = std::max(0, activeSlot);
+    if (clampedBank < OpenAMAtc1Processor::kFactoryBankCount) {
+        const int num = clampedBank * static_cast<int>(atc1::kBankPatchCount) + clampedSlot + 1;
+        return "B" + juce::String(clampedBank + 1) + ":" + juce::String(num).paddedLeft('0', 3)
+             + " " + juce::String(atc1::cartridgeShortLabel(clampedBank));
+    }
+    return "USR:" + juce::String(clampedSlot + 1).paddedLeft('0', 3);
+}
+
 void Atc1EditorDeck::addKnobSlot(atc1::ParamId id, juce::Rectangle<float> r) {
     EditorSlot slot;
     slot.id = id;
@@ -172,18 +183,25 @@ void Atc1EditorDeck::buildLayout() {
         cx += 336.0f + kGap;
     }
 
-    // Card 5: GLOBAL & SYSEX (3 params + 2 utility pads)
+    // Card 5: GLOBAL & SYSEX (3 params + Bank/Patch readout + INIT / RAND / SYX DUMP utility pads)
     {
         const auto body = pushCard("GLOBAL & SYSEX", atc1::SectionId::CoralRed, cx, kRow1Y, 200.0f, kRow1H);
         const auto top = body.withHeight(94.0f);
         const auto mid = juce::Rectangle<float>(body.getX(), top.getBottom() + 5.0f, body.getWidth(), 40.0f);
         const auto bot = juce::Rectangle<float>(body.getX(), mid.getBottom() + 6.0f, body.getWidth(), 38.0f);
-        addKnobSlot(atc1::ParamId::MasterTune, juce::Rectangle<float>(top.getX(), top.getY(), 88.0f, 94.0f));
-        addMenuSlot(atc1::ParamId::MidiChannel, juce::Rectangle<float>(top.getX() + 94.0f, top.getY() + 20.0f, body.getWidth() - 94.0f, 48.0f));
+        addKnobSlot(atc1::ParamId::MasterTune, juce::Rectangle<float>(top.getX(), top.getY(), 80.0f, 94.0f));
+        const float rx = top.getX() + 84.0f;
+        const float rw = body.getWidth() - 84.0f;
+        addMenuSlot(atc1::ParamId::MidiChannel, juce::Rectangle<float>(rx, top.getY(), rw, 44.0f));
+        bankPatchBounds_ = juce::Rectangle<float>(rx, top.getY() + 48.0f, rw, 44.0f);
+        bankPatchPillBounds_ = juce::Rectangle<float>(bankPatchBounds_.getX() + 2.0f, bankPatchBounds_.getY() + 15.0f,
+                                                      bankPatchBounds_.getWidth() - 4.0f,
+                                                      std::min(28.0f, bankPatchBounds_.getHeight() - 18.0f));
         addSegmentedSlot(atc1::ParamId::OctaveTranspose, mid, 3);
-        const auto act = rowSlots(bot, 2, 6.0f);
-        actions_.push_back({ 1, "INIT PATCH", atc1::SectionId::Blue, act[0] });
-        actions_.push_back({ 2, "RANDOMIZE", atc1::SectionId::CoralRed, act[1] });
+        const auto act = rowSlots(bot, 3, 4.0f);
+        actions_.push_back({ 1, "INIT",     atc1::SectionId::Blue,      act[0] });
+        actions_.push_back({ 2, "RAND",     atc1::SectionId::CoralRed,  act[1] });
+        actions_.push_back({ 3, "SYX DUMP", atc1::SectionId::SageGreen, act[2] });
     }
 
     // =========================================================================
@@ -436,7 +454,28 @@ void Atc1EditorDeck::paint(juce::Graphics& g,
         paintMenuSlot(g, slot, snap, hov);
     }
 
-    // Paint Global utility action pads (INIT PATCH, RANDOMIZE) with subtle top specular bevel.
+    // Paint compact Bank / Patch readout inside GLOBAL & SYSEX card.
+    if (!bankPatchBounds_.isEmpty()) {
+        g.setColour(juce::Colour(kColInkLight).withAlpha(0.92f));
+        g.setFont(shortLabelFont());
+        g.drawText("BANK / PATCH",
+                   juce::Rectangle<float>(bankPatchBounds_.getX(), bankPatchBounds_.getY(),
+                                          bankPatchBounds_.getWidth(), 13.0f),
+                   juce::Justification::centred, false);
+
+        const auto bpAccent = cartridgeAccent(std::min(snap.activeBank, 3));
+        g.setColour(juce::Colour(kColPillBg));
+        g.fillRoundedRectangle(bankPatchPillBounds_, 3.0f);
+        g.setColour(bpAccent.withAlpha(0.62f));
+        g.drawRoundedRectangle(bankPatchPillBounds_, 3.0f, 1.0f);
+
+        g.setColour(juce::Colour(kColInkLight));
+        g.setFont(valuePillFont());
+        g.drawText(bankPatchReadoutText(snap.activeBank, snap.activeSlot),
+                   bankPatchPillBounds_.reduced(2.0f, 0.0f), juce::Justification::centred, false);
+    }
+
+    // Paint Global utility action pads (INIT, RAND, SYX DUMP) with subtle top specular bevel.
     for (const auto& a : actions_) {
         const auto accent = sectionColour(a.section);
         const bool hov = (hoveredAction == a.actionId);
@@ -450,7 +489,7 @@ void Atc1EditorDeck::paint(juce::Graphics& g,
         g.setColour(juce::Colours::white.withAlpha(0.14f));
         g.drawLine(a.bounds.getX() + 3.0f, a.bounds.getY() + 1.0f, a.bounds.getRight() - 3.0f, a.bounds.getY() + 1.0f, 0.8f);
         g.setColour(juce::Colour(kColInkLight));
-        g.setFont(fontPad(10.6f));
+        g.setFont(actionButtonFont());
         g.drawText(a.label, a.bounds, juce::Justification::centred, false);
     }
 }

@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 class OpenAMAtc1Processor final : public juce::AudioProcessor,
@@ -102,6 +103,7 @@ public:
     void uiResetAllControllers();
     void uiRandomizePatch(uint32_t seed);
     void uiInitPatch();
+    void uiSendBankSysex();
 
     // Bank & patch browsing.
     int getBankPatchCount(int bankIndex) const;
@@ -155,6 +157,19 @@ private:
         int arg2 = 0;
     };
 
+    struct AudioPendingEvent {
+        std::array<uint8_t, atc1::kRawPatchBytes> raw{};
+        std::array<int, atc1::kParamCount> params{};
+        uint64_t seq = 0;
+        uint64_t bankSlotSeq = 0;
+        int bank = 0;
+        int slot = 0;
+        int sysexBank = 0;
+        int sysexSlot = 0;
+        bool isSysex = false;
+    };
+    static_assert(std::is_trivially_copyable_v<AudioPendingEvent>);
+
     static juce::AudioProcessorValueTreeState::ParameterLayout createParamLayout();
     void parameterChanged(const juce::String& parameterID, float newValue) override;
 
@@ -168,6 +183,8 @@ private:
                            const juce::String& name, bool respectLocks, bool resetEnvs);
     void enqueueAudioPatch(const atc1::Patch& patch, bool resetEnvs);
     void enqueueBankSysexTransmit();
+    void pushAudioPendingEvent(const AudioPendingEvent& ev) noexcept;
+    void discardPendingAudioChanges() const;
     bool isGlobalParam(atc1::ParamId id) const;
 
     juce::AudioProcessorValueTreeState apvts_;
@@ -205,13 +222,20 @@ private:
     size_t txSysexLen_ = 0;
     std::atomic<bool> hasTxSysex_{ false };
 
-    // Non-blocking SpinLock handoff for audio-thread MIDI PC / SysEx -> APVTS reconciliation.
-    mutable juce::SpinLock audioPendingLock_;
-    atc1::Patch audioPendingPatch_{};
-    int audioPendingBank_ = 0;
-    int audioPendingSlot_ = 0;
-    bool audioPendingIsSysex_ = false;
-    std::atomic<bool> hasAudioPendingPatch_{ false };
+    // Wait-free SPSC queue + data-race-free 3-slot overflow triple buffer for audio-thread PC/SysEx reconciliation.
+    static constexpr int kAudioPendingCapacity = 16;
+    mutable juce::AbstractFifo audioPendingFifo_{ kAudioPendingCapacity };
+    std::array<AudioPendingEvent, kAudioPendingCapacity> audioPendingRing_{};
+    std::array<AudioPendingEvent, 3> audioOverflowSlots_{};
+    int audioOverflowWriteIdx_ = 0;
+    int audioOverflowReadIdx_ = 2;
+    mutable std::atomic<int> audioOverflowExchange_{ 1 }; // bits 0..1 = slot index, bit 2 = dirty flag
+    uint64_t audioEventSeq_ = 0;
+    uint64_t audioLastPcSeq_ = 0;
+    int audioLastPcBank_ = 0;
+    int audioLastPcSlot_ = 0;
+    uint64_t lastAppliedBankSlotSeq_ = 0;
+    mutable juce::CriticalSection audioPendingReadMutex_;
 
     // Immutable 4x128 embedded factory banks + user bank protected by bankMutex_ (UI/state thread only).
     std::array<std::array<atc1::Patch, atc1::kBankPatchCount>, kFactoryBankCount> factoryBanks_{};

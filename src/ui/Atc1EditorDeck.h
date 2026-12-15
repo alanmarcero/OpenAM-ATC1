@@ -26,7 +26,7 @@ struct EditorSlot {
 };
 
 struct EditorActionButton {
-    int actionId = 0; // 1 = INIT PATCH, 2 = RANDOMIZE
+    int actionId = 0; // 1 = INIT, 2 = RAND, 3 = SYX DUMP
     juce::String label;
     atc1::SectionId section = atc1::SectionId::CoralRed;
     juce::Rectangle<float> bounds;
@@ -55,11 +55,15 @@ public:
     const std::vector<EditorCard>& cards() const { return cards_; }
     const std::vector<EditorSlot>& slots() const { return slots_; }
     const std::vector<EditorActionButton>& actionButtons() const { return actions_; }
+    juce::Rectangle<float> bankPatchBounds() const { return bankPatchBounds_; }
+    juce::Rectangle<float> bankPatchPillBounds() const { return bankPatchPillBounds_; }
 
     // Worst-case label / value fit helpers for automated verification.
     static juce::Font valuePillFont() { return fontMono(9.6f); }
     static juce::Font shortLabelFont() { return fontPad(9.8f); }
     static juce::Font segmentedFont() { return fontPad(9.4f); }
+    static juce::Font actionButtonFont() { return fontPad(9.6f); }
+    static juce::String bankPatchReadoutText(int activeBank, int activeSlot);
 
 private:
     void addKnobSlot(atc1::ParamId id, juce::Rectangle<float> r);
@@ -82,6 +86,8 @@ private:
 
     juce::Rectangle<float> headerBounds_;
     juce::Rectangle<float> inspectStripBounds_;
+    juce::Rectangle<float> bankPatchBounds_;
+    juce::Rectangle<float> bankPatchPillBounds_;
     std::vector<EditorCard> cards_;
     std::vector<EditorSlot> slots_;
     std::vector<EditorActionButton> actions_;

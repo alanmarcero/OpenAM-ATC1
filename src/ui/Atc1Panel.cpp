@@ -403,12 +403,32 @@ void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
                    juce::Justification::centred, false);
     }
 
-    // Authentic white silkscreen connecting routing lines & row numbers (with clean numeral knock-outs).
-    g.setColour(juce::Colour(kColHairline).withAlpha(0.75f));
+    // Authentic white silkscreen connecting routing lines & row numbers.
+    g.setColour(juce::Colour(kColHairline).withAlpha(0.82f));
     // midi clk -> LFO 2 row line (terminates cleanly at divider without crossing numeral '2').
-    g.drawLine(mmToX(93.8f), mmToY(48.6f), mmToX(98.9f), mmToY(48.6f), 1.05f);
-    // env 3 amnt -> ENVELOPES row 3 line (terminates cleanly at divider without crossing numeral '3').
-    g.drawLine(mmToX(355.8f), mmToY(72.2f), mmToX(361.0f), mmToY(72.2f), 1.05f);
+    g.drawLine(mmToX(93.8f), mmToY(48.6f), mmToX(98.9f), mmToY(48.6f), 1.1f);
+
+    // Authentic FILTER -> ENVELOPES silkscreen routing:
+    // invert -> forked vertical trunk pointing to Row 1 (ENV 1 / VCF) and Row 3 (ENV 3).
+    {
+        const juce::PathStrokeType silkStroke(1.15f, juce::PathStrokeType::mitered, juce::PathStrokeType::butt);
+        juce::Path invertFork;
+        invertFork.startNewSubPath(mmToX(356.2f), mmToY(48.6f));
+        invertFork.lineTo(mmToX(363.4f), mmToY(48.6f));
+        invertFork.startNewSubPath(mmToX(365.6f), mmToY(24.8f));
+        invertFork.lineTo(mmToX(363.4f), mmToY(24.8f));
+        invertFork.lineTo(mmToX(363.4f), mmToY(69.2f));
+        invertFork.lineTo(mmToX(365.6f), mmToY(69.2f));
+        g.strokePath(invertFork, silkStroke);
+
+        // env 3 amnt -> lower Row 3 (ENV 3) silkscreen routing jog.
+        juce::Path env3Line;
+        env3Line.startNewSubPath(mmToX(356.2f), mmToY(72.6f));
+        env3Line.lineTo(mmToX(363.4f), mmToY(72.6f));
+        env3Line.lineTo(mmToX(363.4f), mmToY(75.0f));
+        env3Line.lineTo(mmToX(365.6f), mmToY(75.0f));
+        g.strokePath(env3Line, silkStroke);
+    }
 
     // edit / comp / chn bracket cleanly flanking text below exit/bank & save (zero strikethrough).
     const float brY = mmToY(82.4f);
@@ -423,16 +443,19 @@ void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
                juce::Rectangle<float>(mmToX(178.0f), brY - 6.0f, mmToW(32.5f), 12.0f),
                juce::Justification::centred, false);
 
-    // Row index numerals (LFO 1/2, OSC 1/2, ENV 1/2/3).
+    // Row index numerals (LFO 1/2, OSC 1/2).
     g.setFont(fontHeader(10.5f));
     g.setColour(juce::Colour(kColInkLight).withAlpha(0.84f));
     g.drawText("1", juce::Rectangle<float>(mmToX(99.5f), mmToY(22.2f), 12.0f, 14.0f), juce::Justification::centred, false);
     g.drawText("2", juce::Rectangle<float>(mmToX(99.5f), mmToY(46.0f), 12.0f, 14.0f), juce::Justification::centred, false);
     g.drawText("1", juce::Rectangle<float>(mmToX(219.2f), mmToY(22.2f), 12.0f, 14.0f), juce::Justification::centred, false);
     g.drawText("2", juce::Rectangle<float>(mmToX(219.2f), mmToY(46.0f), 12.0f, 14.0f), juce::Justification::centred, false);
-    g.drawText("1", juce::Rectangle<float>(mmToX(361.6f), mmToY(22.2f), 12.0f, 14.0f), juce::Justification::centred, false);
-    g.drawText("2", juce::Rectangle<float>(mmToX(361.6f), mmToY(46.0f), 12.0f, 14.0f), juce::Justification::centred, false);
-    g.drawText("3", juce::Rectangle<float>(mmToX(361.6f), mmToY(69.6f), 12.0f, 14.0f), juce::Justification::centred, false);
+
+    // Authentic white silkscreen ENVELOPES micro-labels: VCF (Row 1) and VCA (Row 2) between decay & sustain.
+    g.setFont(fontHeader(8.8f));
+    g.setColour(juce::Colour(kColInkLight).withAlpha(0.90f));
+    g.drawText("VCF", juce::Rectangle<float>(mmToX(404.0f), mmToY(24.8f) - 6.0f, mmToW(8.0f), 12.0f), juce::Justification::centred, false);
+    g.drawText("VCA", juce::Rectangle<float>(mmToX(404.0f), mmToY(48.6f) - 6.0f, mmToW(8.0f), 12.0f), juce::Justification::centred, false);
 
     // Bottom-left & bottom-right authentic wordmarks with clean breathing room above lower white border.
     g.setColour(juce::Colour(kColWordmarkBlue));
@@ -1150,7 +1173,7 @@ void Atc1Panel::openBankMenu() {
         });
 }
 
-void Atc1Panel::openPatchMenu() {
+void Atc1Panel::openPatchMenu(juce::Rectangle<float> logicalAnchor) {
     juce::PopupMenu root;
     for (int b = 0; b < OpenAMAtc1Processor::kTotalBanks; ++b) {
         const int count = processor_.getBankPatchCount(b);
@@ -1167,7 +1190,7 @@ void Atc1Panel::openPatchMenu() {
     juce::Component::SafePointer<Atc1Panel> safe(this);
     root.showMenuAsync(
         juce::PopupMenu::Options()
-            .withTargetScreenArea(logicalToScreenRect(patchBannerRect_))
+            .withTargetScreenArea(logicalToScreenRect(logicalAnchor))
             .withDeletionCheck(*this),
         [safe](int res) {
             if (safe == nullptr || res <= 0) return;
@@ -1395,7 +1418,7 @@ void Atc1Panel::mouseDown(const juce::MouseEvent& e) {
     if (pt.y < kTopBarH) {
         if (menuTrig) return;
         if (bankBtnRect_.contains(pt)) { openBankMenu(); return; }
-        if (patchBannerRect_.contains(pt)) { openPatchMenu(); return; }
+        if (patchBannerRect_.contains(pt)) { openPatchMenu(patchBannerRect_); return; }
         if (prevBtnRect_.contains(pt)) {
             repeatStepDir_ = -1;
             repeatTicks_ = 0;
@@ -1521,14 +1544,13 @@ void Atc1Panel::mouseDown(const juce::MouseEvent& e) {
         return;
     }
 
-    // Deck 3: Latching Mod Wheel (relative vertical drag).
+    // Deck 3: Latching Mod Wheel (relative vertical drag; seed from wheelVisualMod_ for scroll-then-drag continuity).
     if (modWheelRect_.contains(pt)) {
         if (menuTrig) return;
         grabKeyboardFocus();
         dragMode_ = DragMode::ModWheel;
         dragStartY_ = pt.y;
-        dragStartVal_ = snap_.modWheel;
-        wheelVisualMod_ = snap_.modWheel;
+        dragStartVal_ = wheelVisualMod_;
         repaint();
         return;
     }
@@ -1553,6 +1575,12 @@ void Atc1Panel::mouseDown(const juce::MouseEvent& e) {
     // Deck 4: Collapsible Full Parameter Editor.
     if (!expanded_) return;
 
+    if (editorDeck_.bankPatchPillBounds().contains(pt)) {
+        if (menuTrig) return;
+        openPatchMenu(editorDeck_.bankPatchPillBounds());
+        return;
+    }
+
     const int actId = editorDeck_.hitTestAction(pt);
     if (actId != 0) {
         if (menuTrig) return;
@@ -1561,6 +1589,13 @@ void Atc1Panel::mouseDown(const juce::MouseEvent& e) {
             static uint32_t randSeed = 0xA7C10001u;
             randSeed = randSeed * 1664525u + 1013904223u;
             processor_.uiRandomizePatch(randSeed);
+        }
+        if (actId == 3) {
+            processor_.uiSendBankSysex();
+            if (!deterministicSnapshot_) {
+                ledBannerText_ = "Snd";
+                ledBannerTicks_ = 20;
+            }
         }
         refreshSnapshot();
         return;
