@@ -145,12 +145,67 @@ int main(int argc, char** argv) {
         check(p.raw[14] == static_cast<uint8_t>(beforeWave & ~0x02u), "Setting Osc1Saw clears only active-low bit 1");
     }
 
-    // 4. SMF (.mid) loader extracts embedded SysEx cleanly.
+    // 4. SMF (.mid) loader extracts embedded SysEx cleanly (including Bank 2 without CC 32 + 73-byte single dump).
     if (!bank1Raw.empty()) {
         const auto smf = wrapInSmf(bank1Raw);
         std::vector<Patch> fromMid;
         check(loadSyxOrMidBuffer(smf.data(), smf.size(), fromMid) && fromMid.size() == 128,
               "SMF .mid SysEx extraction loads all 128 patches");
+
+        // Verify SMF without CC 32 preserves embedded bank hint (Bank 2 = SEM) instead of clobbering to Bank 0.
+        const auto bank2Raw = readBinary(presetDir + "/atc1_factory_1998_bank2.syx");
+        if (bank2Raw.size() == kBankDumpBytes) {
+            std::vector<uint8_t> track;
+            // Multi-packet SMF SysEx split into 0xF0 first half + 0xF7 continuation second half (no CC 32).
+            const size_t splitAt = 4096;
+            auto pushVlq = [&](size_t val) {
+                uint8_t vlq[4]{};
+                int n = 0;
+                vlq[n++] = static_cast<uint8_t>(val & 0x7Fu);
+                while ((val >>= 7) > 0) vlq[n++] = static_cast<uint8_t>((val & 0x7Fu) | 0x80u);
+                for (int i = n - 1; i >= 0; --i) track.push_back(vlq[i]);
+            };
+            track.push_back(0x00u);
+            track.push_back(0xF0u);
+            pushVlq(splitAt - 1);
+            track.insert(track.end(), bank2Raw.begin() + 1, bank2Raw.begin() + static_cast<ptrdiff_t>(splitAt));
+            track.push_back(0x00u);
+            track.push_back(0xF7u);
+            pushVlq(bank2Raw.size() - splitAt);
+            track.insert(track.end(), bank2Raw.begin() + static_cast<ptrdiff_t>(splitAt), bank2Raw.end());
+            track.push_back(0x00u); track.push_back(0xFFu); track.push_back(0x2Fu); track.push_back(0x00u);
+
+            std::vector<uint8_t> smf2 = {
+                'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0,
+                'M', 'T', 'r', 'k',
+                static_cast<uint8_t>((track.size() >> 24) & 0xFFu),
+                static_cast<uint8_t>((track.size() >> 16) & 0xFFu),
+                static_cast<uint8_t>((track.size() >> 8) & 0xFFu),
+                static_cast<uint8_t>(track.size() & 0xFFu)
+            };
+            smf2.insert(smf2.end(), track.begin(), track.end());
+            std::vector<Patch> fromMid2;
+            check(loadSyxOrMidBuffer(smf2.data(), smf2.size(), fromMid2) && fromMid2.size() == 128
+                  && fromMid2[0].sourceBank == 1,
+                  "Multi-packet SMF without CC 32 preserves Bank 2 (SEM) bank index");
+        }
+
+        // Verify compact 73-byte single-patch SysEx variant (documented in docs/SYSEX.md).
+        std::vector<uint8_t> alt73(kSingleDumpAltBytes, 0u);
+        alt73[0] = 0xF0u;
+        alt73[1] = kSeMfgId0;
+        alt73[2] = kSeMfgId1;
+        alt73[3] = kSeMfgId2;
+        alt73[4] = kAtcModelId;
+        alt73[5] = kCmdSingleDump;
+        alt73[6] = 6u; // slot 6
+        alt73[7] = 0x00u;
+        std::memcpy(alt73.data() + 8, bank1Patch7.raw.data(), kRawPatchBytes);
+        alt73[kSingleDumpAltBytes - 1] = 0xF7u;
+        std::vector<Patch> dec73;
+        check(parseSysexStream(alt73.data(), alt73.size(), dec73) && dec73.size() == 1
+              && dec73[0].raw == bank1Patch7.raw,
+              "Compact 73-byte single-patch SysEx variant parses losslessly");
     }
 
     // 5. Malformed, truncated, wrong manufacturer ID, and high-bit-corrupted payloads are rejected.
@@ -178,6 +233,12 @@ int main(int argc, char** argv) {
         check(!hasHardwareExportCaveats(p, details), "Stock MINI LP init patch has zero export caveats");
         p.set(ParamId::SemFilterMode, 2);
         check(hasHardwareExportCaveats(p, details) && !details.empty(), "SEM HP mode flags explicit hardware export caveat");
+        Patch pAcc = makeInitPatch(0);
+        pAcc.set(ParamId::Accent303, 64);
+        check(hasHardwareExportCaveats(pAcc, details), "303 Accent Macro flags explicit hardware export caveat");
+        Patch pExt = makeInitPatch(0);
+        pExt.set(ParamId::ExtInLevel, 50);
+        check(hasHardwareExportCaveats(pExt, details), "EXT IN Level flags explicit hardware export caveat");
     }
 
     // 7. Zero-allocation MidiOutStreamParser: multi-block SysEx, interleaved realtime clock, running status, overflow.

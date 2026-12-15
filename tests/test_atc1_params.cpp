@@ -114,6 +114,8 @@ int main() {
     check(padToParam(PadBender, 1) == ParamId::BendVcfAmount, "BEND 2nd press = VCF");
     check(padToParam(PadEnv3DecRel, 0) == ParamId::Env3Decay, "ENV3 DEC 1st press = Decay");
     check(padToParam(PadEnv3DecRel, 1) == ParamId::Env3Release, "ENV3 DEC 2nd press = Release");
+    check(formatValue(spec(ParamId::Osc1Pw), 60) == "50%", "PW 60 displays exact 50% square wave (manual p. 6)");
+    check(formatValue(spec(ParamId::Osc2Pw), 60) == "50%", "OSC 2 PW 60 displays exact 50% square wave");
 
     std::printf("test_atc1_params: %s (%d failures, %zu params, %zu native CCs)\n",
                 gFails == 0 ? "PASSED" : "FAILED", gFails, params.size(), seenCcs.size());

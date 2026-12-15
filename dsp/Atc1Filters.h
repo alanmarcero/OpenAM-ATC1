@@ -28,6 +28,8 @@ public:
 
     void setSampleRate(double sr) {
         sampleRate_ = std::max(8000.0, sr);
+        os_ = (sampleRate_ <= 50000.0) ? 4 : 2;
+        invOs_ = 1.0 / double(os_);
         reset();
     }
 
@@ -48,18 +50,17 @@ public:
 
     double process(double input, double cutoffHz, double res0to127) {
         const double k = resToK(res0to127);
-        const int os = (cutoffHz > 4000.0 || k > 3.4) ? 4 : 2;
-        const double osSr = sampleRate_ * double(os);
+        const double osSr = sampleRate_ * double(os_);
         const double fc = std::min(cutoffHz, osSr * 0.42);
         const double g = std::tan(kPi * fc / osSr);
 
-        double out = 0.0;
-        for (int n = 0; n < os; ++n) {
+        double outSum = 0.0;
+        for (int n = 0; n < os_; ++n) {
             rng_ = rng_ * 1664525u + 1013904223u;
             const double thermal = (double(int32_t(rng_)) * (1.0 / 2147483648.0)) * 2.5e-6;
-            out = step(input + thermal, g, k);
+            outSum += step(input + thermal, g, k);
         }
-        return out;
+        return outSum * invOs_;
     }
 
 private:
@@ -146,6 +147,8 @@ private:
     }
 
     double sampleRate_ = 48000.0;
+    int os_ = 4;
+    double invOs_ = 0.25;
     double s_[4]{};
     double y_[4]{};
     uint32_t rng_ = 0x13579BDFu;
@@ -164,6 +167,8 @@ public:
 
     void setSampleRate(double sr) {
         sampleRate_ = std::max(8000.0, sr);
+        os_ = (sampleRate_ <= 50000.0) ? 4 : 2;
+        invOs_ = 1.0 / double(os_);
         reset();
     }
 
@@ -178,16 +183,15 @@ public:
         // the threshold of self-oscillation without sustained runaway sine oscillation.
         // estimate: CA3080 OTA feedback damping floor in Oberheim SEM cartridge.
         const double damp = 2.0 - 1.855 * std::pow(r, 0.78);
-        const int os = (cutoffHz > 4200.0 || r > 0.7) ? 4 : 2;
-        const double osSr = sampleRate_ * double(os);
+        const double osSr = sampleRate_ * double(os_);
         const double fc = std::min(cutoffHz, osSr * 0.42);
         const double g = std::tan(kPi * fc / osSr);
 
-        double out = 0.0;
-        for (int n = 0; n < os; ++n) {
-            out = step(input, g, damp, mode);
+        double outSum = 0.0;
+        for (int n = 0; n < os_; ++n) {
+            outSum += step(input, g, damp, mode);
         }
-        return out;
+        return outSum * invOs_;
     }
 
 private:
@@ -217,6 +221,8 @@ private:
     }
 
     double sampleRate_ = 48000.0;
+    int os_ = 4;
+    double invOs_ = 0.25;
     double ic1_ = 0.0;
     double ic2_ = 0.0;
 };
@@ -232,6 +238,8 @@ public:
 
     void setSampleRate(double sr) {
         sampleRate_ = std::max(8000.0, sr);
+        os_ = (sampleRate_ <= 50000.0) ? 4 : 2;
+        invOs_ = 1.0 / double(os_);
         hpCoeff_ = std::exp(-2.0 * kPi * 18.0 / sampleRate_); // estimate: 18 Hz input coupling cap.
         reset();
     }
@@ -262,8 +270,7 @@ public:
         hpOutPrev_ = hp;
 
         const double k = resToK(res0to127, accent01);
-        const int os = (cutoffHz > 3600.0 || k > 3.6) ? 4 : 2;
-        const double osSr = sampleRate_ * double(os);
+        const double osSr = sampleRate_ * double(os_);
         // Compensate the +1.181x resonant peak shift gently only near self-oscillation so
         // pitch-tracking self-oscillation lands near the target cutoff while squelch stays iconic.
         const double resNorm = std::clamp(res0to127 / 127.0, 0.0, 1.0);
@@ -273,13 +280,13 @@ public:
         const double g0 = std::min(g * 2.0, 12.0); // 1-octave shifted first pole -> ~18 dB/oct slope.
         const double drive = 1.08 + 0.52 * std::clamp(accent01, 0.0, 1.0);
 
-        double out = 0.0;
-        for (int n = 0; n < os; ++n) {
+        double outSum = 0.0;
+        for (int n = 0; n < os_; ++n) {
             rng_ = rng_ * 1664525u + 1013904223u;
             const double thermal = (double(int32_t(rng_)) * (1.0 / 2147483648.0)) * 2.5e-6;
-            out = step(hp * drive + thermal, g0, g, k);
+            outSum += step(hp * drive + thermal, g0, g, k);
         }
-        return out;
+        return outSum * invOs_;
     }
 
 private:
@@ -361,6 +368,8 @@ private:
     }
 
     double sampleRate_ = 48000.0;
+    int os_ = 4;
+    double invOs_ = 0.25;
     double hpCoeff_ = 0.997;
     double hpInPrev_ = 0.0;
     double hpOutPrev_ = 0.0;
@@ -381,6 +390,8 @@ public:
 
     void setSampleRate(double sr) {
         sampleRate_ = std::max(8000.0, sr);
+        os_ = (sampleRate_ <= 50000.0) ? 4 : 2;
+        invOs_ = 1.0 / double(os_);
         // estimate: subtle 1.8 kHz presence tilt matching ARP 2600 nasal focus vs MINI.
         tiltAlpha_ = std::exp(-2.0 * kPi * 1800.0 / sampleRate_);
         reset();
@@ -407,21 +418,20 @@ public:
         const double focusedIn = input + 0.28 * (input - tiltLp_);
 
         const double k = resToK(res0to127);
-        const int os = (cutoffHz > 4000.0 || k > 3.4) ? 4 : 2;
-        const double osSr = sampleRate_ * double(os);
+        const double osSr = sampleRate_ * double(os_);
         const double fc = std::min(cutoffHz, osSr * 0.44);
         const double g = std::tan(kPi * fc / osSr);
 
         // Partial passband compensation keeps ARP 2600 punchy under resonance (unlike MINI bass drop).
         const double comp = 1.0 + 0.36 * (std::min(k, 4.0) * 0.25);
 
-        double out = 0.0;
-        for (int n = 0; n < os; ++n) {
+        double outSum = 0.0;
+        for (int n = 0; n < os_; ++n) {
             rng_ = rng_ * 1664525u + 1013904223u;
             const double thermal = (double(int32_t(rng_)) * (1.0 / 2147483648.0)) * 2.5e-6;
-            out = step(focusedIn * comp + thermal, g, k);
+            outSum += step(focusedIn * comp + thermal, g, k);
         }
-        return out;
+        return outSum * invOs_;
     }
 
 private:
@@ -503,6 +513,8 @@ private:
     }
 
     double sampleRate_ = 48000.0;
+    int os_ = 4;
+    double invOs_ = 0.25;
     double tiltAlpha_ = 0.8;
     double tiltLp_ = 0.0;
     double s_[4]{};

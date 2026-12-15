@@ -24,6 +24,7 @@ inline constexpr size_t kBankPatchCount = 128;
 inline constexpr size_t kBankHeaderBytes = 9;
 inline constexpr size_t kBankDumpBytes = kBankHeaderBytes + kBankPatchCount * kRawPatchBytes + 1; // 8202
 inline constexpr size_t kSingleDumpBytes = kBankHeaderBytes + kRawPatchBytes + 1; // 74
+inline constexpr size_t kSingleDumpAltBytes = 8 + kRawPatchBytes + 1; // 73 (compact 8-byte header variant)
 
 struct Patch {
     std::array<uint8_t, kRawPatchBytes> raw{};

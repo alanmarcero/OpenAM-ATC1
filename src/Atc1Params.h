@@ -12,6 +12,13 @@
 
 namespace atc1 {
 
+#if defined(OPENAM_ATC1_TRADEMARK_FREE) && (OPENAM_ATC1_TRADEMARK_FREE != 0)
+inline constexpr bool kTrademarkFree = true;
+#endif
+#if !defined(OPENAM_ATC1_TRADEMARK_FREE) || (OPENAM_ATC1_TRADEMARK_FREE == 0)
+inline constexpr bool kTrademarkFree = false;
+#endif
+
 enum class ParamId : uint8_t {
     // VCO 1 (5)
     Osc1Freq = 0,
@@ -197,10 +204,23 @@ inline constexpr const char* kGroupNames[static_cast<size_t>(GroupId::Count)] = 
 };
 
 inline constexpr const char* kCartridgeShort[4] = { "MINI", "SEM", "303", "2600" };
-inline constexpr const char* kCartridgeNeutral[4] = { "24dB", "12dB", "18dB", "ARP" };
+inline constexpr const char* kCartridgeNeutral[4] = { "24dB", "SVF", "DIOD", "ARP" };
 inline constexpr const char* kCartridgeLong[4] = {
     "MINI (24 dB Ladder)", "S.E.M. (12 dB SVF)", "303 (18 dB Diode)", "2600 (24 dB 4075)"
 };
+inline constexpr const char* kCartridgeNeutralLong[4] = {
+    "24dB Ladder", "12dB SVF", "18dB Diode", "24dB ARP"
+};
+
+inline const char* cartridgeShortLabel(int idx) {
+    const size_t i = static_cast<size_t>(std::clamp(idx, 0, 3));
+    return kTrademarkFree ? kCartridgeNeutral[i] : kCartridgeShort[i];
+}
+
+inline const char* cartridgeLongLabel(int idx) {
+    const size_t i = static_cast<size_t>(std::clamp(idx, 0, 3));
+    return kTrademarkFree ? kCartridgeNeutralLong[i] : kCartridgeLong[i];
+}
 
 inline constexpr const char* kSemModeShort[4] = { "LP", "BP", "HP", "NTC" };
 inline constexpr const char* kSemModeLed[4] = { "LP", "bP", "HP", "ntc" };
@@ -497,8 +517,11 @@ inline std::string formatValue(const ParamSpec& s, int rawVal) {
             return d == 0 ? std::string("0") : std::string(buf);
         }
         case ParamFormat::PulseWidth: {
-            // ATC-1 manual p.6: PW 60 = true 50% square wave.
-            const int pct = std::clamp(static_cast<int>(std::lround(5.0 + (double(v) / 127.0) * 90.0)), 5, 95);
+            // ATC-1 manual p.6: PW 60 = true 50% square wave (matches pwParamToDuty in Atc1Engine).
+            const double duty = (v <= 60)
+                ? (6.0 + (double(v) / 60.0) * 44.0)
+                : (50.0 + (double(v - 60) / 67.0) * 44.0);
+            const int pct = std::clamp(static_cast<int>(std::lround(duty)), 6, 94);
             std::snprintf(buf, sizeof(buf), "%d%%", pct);
             return std::string(buf);
         }
@@ -509,7 +532,7 @@ inline std::string formatValue(const ParamSpec& s, int rawVal) {
         case ParamFormat::XModDest:
             return kXModShort[static_cast<size_t>(v)];
         case ParamFormat::Cartridge:
-            return kCartridgeShort[static_cast<size_t>(v)];
+            return cartridgeShortLabel(v);
         case ParamFormat::SemMode:
             return kSemModeShort[static_cast<size_t>(v)];
         case ParamFormat::Env3Dest:
@@ -559,7 +582,7 @@ inline std::string formatOption(const ParamSpec& s, int rawVal) {
     switch (s.fmt) {
         case ParamFormat::Osc2Mode:    return kOsc2ModeLong[static_cast<size_t>(v)];
         case ParamFormat::XModDest:    return kXModLong[static_cast<size_t>(v)];
-        case ParamFormat::Cartridge:   return kCartridgeLong[static_cast<size_t>(v)];
+        case ParamFormat::Cartridge:   return cartridgeLongLabel(v);
         case ParamFormat::SemMode:     return kSemModeLong[static_cast<size_t>(v)];
         case ParamFormat::Env3Dest:    return kEnv3DestLong[static_cast<size_t>(v)];
         case ParamFormat::LfoWave:     return kLfoWaveLong[static_cast<size_t>(v)];

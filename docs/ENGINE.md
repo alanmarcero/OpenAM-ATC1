@@ -29,7 +29,7 @@ Every synthesis parameter and analog circuit behavior below is tagged with its p
 
 ## 4. All 4 Official Studio Electronics Filter Cartridges (`FilterCartridgeBank`)
 
-Studio Electronics' internal cartridge PCB schematics are proprietary (`Estimated` circuit tolerances noted in code). Each cartridge is modeled from its primary vintage circuit topology at adaptive **2x / 4x oversampling** using implicit Zero-Delay Feedback (TPT/trapezoidal) integrators, with clickless **`4 ms` equal-power linear crossfading** when switching cartridges live.
+Studio Electronics' internal cartridge PCB schematics are proprietary (`Estimated` circuit tolerances noted in code). Each cartridge is modeled from its primary vintage circuit topology at fixed **4x oversampling (`<= 50 kHz`) / 2x oversampling (`> 50 kHz`)** using implicit Zero-Delay Feedback (TPT/trapezoidal) integrators with averaged decimation, and clickless **`4 ms` linear crossfading** when switching cartridges live.
 
 ### 4.1 `MINI` — Minimoog 24 dB/oct Transistor Ladder (`MiniLadderCartridge`)
 - **Primary topology (`Documented`):** Bob Moog 4-pole matched transistor ladder (Moog 904A / Minimoog / CA3046 differential pair), solved via 3-iteration closed-form sparse 4x4 Newton-Raphson TPT solver (following `OpenAM-Pulse/dsp/MoogLadderFilter.h`).
@@ -60,7 +60,7 @@ Studio Electronics' internal cartridge PCB schematics are proprietary (`Estimate
   - **ENV 1 → VCF Cutoff** (`CC 107–111`), invertible (`invert = 1` or `3`), Velocity sensitivity `EA1`.
   - **ENV 2 → VCA Amplitude** (`CC 114–117`), Velocity sensitivity `EA2`.
   - **ENV 3 → Assignable** (`CC 84–88`), invertible (`invert = 2` or `3`), Velocity sensitivity `EA3`, 14 destinations (`0..13`, see `docs/SYSEX.md`).
-- **Inverted envelope behavior (`Documented`, `[MAN96]` p. 8):** *"When an envelope is inverted, the attack & decay controls are reversed and the sustain value inverts"* — output contour runs inverted (`1 - env` relative to baseline, sweeping cutoff/target downward on attack and rising back toward sustain/release).
+- **Inverted envelope behavior (`Documented`, `[MAN96]` p. 8):** *"When an envelope is inverted, the attack & decay controls are reversed and the sustain value inverts"* — output modulation runs with negative polarity (`-env`, sweeping cutoff/target downward on attack and rising back toward baseline during decay and release).
 
 ## 7. Two Software LFOs (`LFO 1` & `LFO 2`)
 

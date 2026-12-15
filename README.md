@@ -24,7 +24,7 @@
   - Moog Source-style transistor-array VCA calibrated to stay strictly `<= 0.0 dBFS` across all 512 factory presets.
 - **Pre-Bundled Official 1998 Factory Presets + Runtime SysEx/SMF Import & Export:**
   - Embeds all **512 factory patches** (4 banks of 128: `Bank 1 MINI`, `Bank 2 SEM`, `Bank 3 303`, `Bank 4 2600`) from Studio Electronics' official `01.28.1998` archive (`studioelectronics.com`) with byte-for-byte lossless SysEx (`F0 00 00 4D ... F7`) round-trip preservation.
-  - Runtime import of `.syx`, `.mid` (SMF), and `.zip` archives plus authentic `.syx` export (with explicit notice whenever plugin-only extensions like SEM BP/HP/NOTCH or EXT IN GATE are active).
+  - Runtime import of `.atc1`, `.syx`, `.mid` (SMF), and `.zip` archives plus native `.atc1` User Bank saving and authentic single/bank `.syx` export (with explicit notice whenever plugin-only extensions like SEM BP/HP/NOTCH or EXT IN GATE are active).
 - **4-Deck Cohesive Hardware UI:**
   - **Deck 1:** Photo-measured 2U Black Classic ATC-1 faceplate with all 50 domed pastel membrane switches, central 3-character red 7-segment LED, and fluted `"Se"` optical rotary encoder (`Hold EXIT/BANK` + encoder jumps +/-128 banks).
   - **Deck 2:** Matching 1U visual 4-cartridge switcher bay inspired by Studio Electronics' 1U Filter Selector, with `SEM SVF MOD` toggle, `303 ACCENT (CC 119)` bar, and mini oscilloscope.
@@ -50,7 +50,7 @@ OpenAM-ATC1 tags every synthesis model and SysEx mapping honestly by evidence ti
 Because Studio Electronics' proprietary ATC-1 cartridge and analog board schematics are unpublished, the following circuit parameters are modeled from primary vintage schematics + manual specifications and marked `// estimate:` in source:
 - `dsp/Atc1Filters.h`: `MINI` resonance taper and CA3046 emitter-mismatch bias (`0.028`); `SEM` CA3080 OTA feedback damping floor (`0.145`) and soft saturation headroom (`1.65`); `303` 18 Hz input coupling cap, diode-ladder resonance taper + `CC 119` Accent bite, and asymmetric diode bias (`-0.055`); `2600` 1.8 kHz presence tilt, 4012/4072 resonance taper, and firmer OTA feedback clipping (`1.18`).
 - `dsp/Atc1Engine.cpp`: Audio-taper mixer gain law (`x^2 * 0.85`), deterministic thermal drift (`+/-0.4` cent), pre-filter asymmetric mixer overdrive past 100/127, and transistor-array VCA punch shaping + `0.94 * tanh` headroom ceiling.
-- `sysex/Atc1Sysex.cpp`: Single-patch SysEx command header (`F0 00 00 4D 02 01 ... F7`) and minor unused/reserved bytes (`28, 30, 56..63`) are preserved verbatim on round-trip; full Bank 4 (`2600`) individual patch titles were not printed in the 1996 manual (`p24..p26` covers Banks 1–3 only) and are labeled honestly as `2600 Patch #385..#512`.
+- `sysex/Atc1Sysex.cpp`: Single-patch SysEx command header (`F0 00 00 4D 02 01 ... F7`) and unused/reserved bytes (`54, 56..63`) are preserved verbatim on round-trip; full Bank 4 (`2600`) individual patch titles were not printed in the 1996 manual (`p24..p26` covers Banks 1–3 only) and are labeled honestly as `2600 Patch #385..#512`.
 
 ---
 

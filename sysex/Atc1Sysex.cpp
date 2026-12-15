@@ -345,7 +345,7 @@ std::vector<uint8_t> encodeBankSysex(const std::array<Patch, kBankPatchCount>& b
 }
 
 bool parseSysexStream(const uint8_t* data, size_t len, std::vector<Patch>& outPatches) {
-    if (data == nullptr || len < kSingleDumpBytes) return false;
+    if (data == nullptr || len < kSingleDumpAltBytes) return false;
 
     size_t pos = 0;
     int bankCounter = 0;
@@ -392,6 +392,16 @@ bool parseSysexStream(const uint8_t* data, size_t len, std::vector<Patch>& outPa
             if (!decodePatchRaw(msg + kBankHeaderBytes, kRawPatchBytes, p, bHint, sHint)) return false;
             outPatches.push_back(std::move(p));
             ++added;
+            continue;
+        }
+
+        if (msgLen == kSingleDumpAltBytes && msg[5] == kCmdSingleDump) {
+            Patch p;
+            const int sHint = msg[6] <= 127u ? int(msg[6]) : 0;
+            const int bHint = msg[8 + 55] <= 3u ? int(msg[8 + 55]) : 0;
+            if (!decodePatchRaw(msg + 8, kRawPatchBytes, p, bHint, sHint)) return false;
+            outPatches.push_back(std::move(p));
+            ++added;
         }
     }
     return added > 0;
@@ -409,7 +419,8 @@ bool loadSyxOrMidBuffer(const uint8_t* data, size_t len, std::vector<Patch>& out
 
     size_t pos = 8 + hdrLen;
     std::vector<uint8_t> extracted;
-    int pendingBank = 0;
+    bool assemblingSysex = false;
+    int pendingBank = -1;
     size_t added = 0;
 
     for (uint16_t t = 0; t < numTracks; ++t) {
@@ -420,6 +431,8 @@ bool loadSyxOrMidBuffer(const uint8_t* data, size_t len, std::vector<Patch>& out
 
         size_t p = pos + 8;
         uint8_t running = 0;
+        assemblingSysex = false;
+        extracted.clear();
         while (p < trackEnd) {
             uint32_t delta = 0;
             if (!readVlq(data, trackEnd, p, delta)) return false;
@@ -431,20 +444,30 @@ bool loadSyxOrMidBuffer(const uint8_t* data, size_t len, std::vector<Patch>& out
                 uint32_t mlen = 0;
                 if (!readVlq(data, trackEnd, p, mlen)) return false;
                 if (p + mlen > trackEnd) return false;
-                extracted.clear();
-                if (st == 0xF0u) extracted.push_back(0xF0u);
+                if (st == 0xF0u) {
+                    extracted.clear();
+                    extracted.push_back(0xF0u);
+                    assemblingSysex = true;
+                }
+                if (st == 0xF7u && !assemblingSysex) {
+                    extracted.clear();
+                }
                 extracted.insert(extracted.end(), data + p, data + p + mlen);
                 p += mlen;
+                const bool complete = !extracted.empty() && extracted.back() == 0xF7u;
+                if (!complete) continue;
+                assemblingSysex = false;
                 const size_t before = outPatches.size();
                 if (parseSysexStream(extracted.data(), extracted.size(), outPatches)) {
                     for (size_t k = before; k < outPatches.size(); ++k) {
-                        if (outPatches[k].sourceBank != pendingBank && pendingBank >= 0 && pendingBank <= 3) {
+                        if (pendingBank >= 0 && pendingBank <= 3 && outPatches[k].sourceBank != pendingBank) {
                             outPatches[k].sourceBank = pendingBank;
                             outPatches[k].name = factoryPatchName(pendingBank, outPatches[k].sourceSlot);
                         }
                     }
                     added += outPatches.size() - before;
                 }
+                extracted.clear();
                 continue;
             }
 
@@ -483,20 +506,31 @@ bool loadSyxOrMidBuffer(const uint8_t* data, size_t len, std::vector<Patch>& out
 
 bool hasHardwareExportCaveats(const Patch& patch, std::string& outDetails) {
     outDetails.clear();
+    if (patch.get(ParamId::CartridgeType) != 0) {
+        outDetails += std::string("Active Filter Cartridge (")
+                    + cartridgeShortLabel(patch.get(ParamId::CartridgeType))
+                    + ", written to byte 55 for ATC-X); ";
+    }
     if (patch.get(ParamId::SemFilterMode) != 0) {
         outDetails += "SEM BP/HP/Notch mode (stock 1996 ATC-1 SEM cartridge is LP only); ";
     }
-    if (patch.get(ParamId::CartridgeType) != 0) {
-        outDetails += "Physical filter cartridge selection (stock ATC-1 swaps hardware cartridges; written to byte 55 for ATC-X); ";
+    if (patch.get(ParamId::ExtInLevel) != 0) {
+        outDetails += "EXT IN Level; ";
     }
     if (patch.get(ParamId::ExtInThru) != 0) {
         outDetails += "EXT IN GATE hold mode; ";
+    }
+    if (patch.get(ParamId::Accent303) != 0) {
+        outDetails += "303 Accent Macro (CC 119); ";
     }
     if (patch.get(ParamId::NotePriority) == 2) {
         outDetails += "High note priority (exported as Last); ";
     }
     if (patch.get(ParamId::ModWheelDepth) < 0 || patch.get(ParamId::AftertouchDepth) < 0) {
         outDetails += "Negative Mod Wheel / Aftertouch polarity; ";
+    }
+    if (patch.get(ParamId::Lfo1KeySync) != 0 || patch.get(ParamId::Lfo2KeySync) != 0) {
+        outDetails += "LFO Key Sync; ";
     }
     if (outDetails.size() >= 2) {
         outDetails.resize(outDetails.size() - 2);

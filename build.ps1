@@ -27,6 +27,7 @@ $cmakeArgs = @(
     "-DCMAKE_MT=C:/Program Files/LLVM/bin/llvm-mt.exe",
     "-DCMAKE_RC_COMPILER=C:/Program Files/LLVM/bin/llvm-rc.exe",
     "-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /EHsc -fdelayed-template-parsing -Wno-delayed-template-parsing-in-cxx20",
+    "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL",
     "-DCMAKE_EXE_LINKER_FLAGS=/machine:x64 /NODEFAULTLIB:msvcrtd.lib /DEFAULTLIB:msvcrt.lib",
     "-DCMAKE_SHARED_LINKER_FLAGS=/machine:x64 /NODEFAULTLIB:msvcrtd.lib /DEFAULTLIB:msvcrt.lib",
     "-DCMAKE_MODULE_LINKER_FLAGS=/machine:x64 /NODEFAULTLIB:msvcrtd.lib /DEFAULTLIB:msvcrt.lib",

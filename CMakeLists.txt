@@ -7,9 +7,6 @@ if(APPLE)
         set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "" FORCE)
     endif()
 endif()
-if(MSVC)
-    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-endif()
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" ATC1_VERSION LIMIT_COUNT 1)
@@ -19,9 +16,18 @@ project(OpenAMATC1 VERSION ${ATC1_VERSION} LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Must be set AFTER project() so MSVC is defined; allow build.ps1 xwin override.
+if(MSVC AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 include(CTest)
 
 option(OPENAM_ATC1_TRADEMARK_FREE "Swap hardware branding to neutral OpenAM-ATC1 circuit labels" OFF)
+set(_tf_def 0)
+if(OPENAM_ATC1_TRADEMARK_FREE)
+    set(_tf_def 1)
+endif()
 
 # Pure C++17 DSP + SysEx + parameter catalog core (zero JUCE dependency)
 add_library(atc1_core STATIC
@@ -30,6 +36,7 @@ add_library(atc1_core STATIC
 )
 set_target_properties(atc1_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(atc1_core PUBLIC dsp sysex)
+target_compile_definitions(atc1_core PUBLIC OPENAM_ATC1_TRADEMARK_FREE=${_tf_def})
 if(MSVC)
     target_compile_options(atc1_core PRIVATE /O2 /W4)
 else()
@@ -139,18 +146,12 @@ if(OPENAMATC1_BUILD_PLUGIN)
             PROPERTIES COMPILE_OPTIONS "${_strict_flags}")
     endif()
 
-    set(_tf_def 0)
-    if(OPENAM_ATC1_TRADEMARK_FREE)
-        set(_tf_def 1)
-    endif()
-
     target_compile_definitions(OpenAMATC1 PUBLIC
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0
         JUCE_DISPLAY_SPLASH_SCREEN=0
-        JUCE_REPORT_APP_USAGE=0
-        OPENAM_ATC1_TRADEMARK_FREE=${_tf_def})
+        JUCE_REPORT_APP_USAGE=0)
 
     target_link_libraries(OpenAMATC1
         PRIVATE

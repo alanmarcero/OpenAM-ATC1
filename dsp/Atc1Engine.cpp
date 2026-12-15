@@ -23,12 +23,30 @@ double polyBlep(double t, double dt) {
     return 0.0;
 }
 
+// 2nd-order PolyBLAMP residual for anti-aliased triangle corners (unit slope jump +1).
+double polyBlamp(double t, double dt) {
+    if (dt <= 0.0) return 0.0;
+    if (t < dt) {
+        const double x = 1.0 - t / dt;
+        return (dt / 6.0) * x * x * x;
+    }
+    if (t > 1.0 - dt) {
+        const double x = (t - 1.0) / dt + 1.0;
+        return (dt / 6.0) * x * x * x;
+    }
+    return 0.0;
+}
+
 double generateVcoWave(double phase, double inc, double pw01, bool tri, bool saw, bool pul) {
     double sum = 0.0;
     int active = 0;
 
     if (tri) {
-        const double rawTri = phase < 0.5 ? (4.0 * phase - 1.0) : (3.0 - 4.0 * phase);
+        double rawTri = phase < 0.5 ? (4.0 * phase - 1.0) : (3.0 - 4.0 * phase);
+        rawTri += 8.0 * polyBlamp(phase, inc);
+        double halfShifted = phase - 0.5;
+        if (halfShifted < 0.0) halfShifted += 1.0;
+        rawTri -= 8.0 * polyBlamp(halfShifted, inc);
         sum += rawTri;
         ++active;
     }
@@ -239,6 +257,7 @@ void Atc1Engine::noteOff(int midiNote) {
 
     if (sustainDown_) {
         noteStack_[static_cast<size_t>(found)].physicallyDown = false;
+        updateHeldMasks();
         return;
     }
 
@@ -305,8 +324,7 @@ void Atc1Engine::applyNoteSelection(int prevNote, bool isFreshKeyOn) {
 
     targetPitch_ = newTarget;
     if (useAutoGlide && (shouldRetrigger || noteChanged)) {
-        const double clampedInt = std::clamp(double(autoInterval), -36.0, 36.0);
-        glidePitch_ = newTarget + clampedInt;
+        glidePitch_ = std::clamp(newTarget + double(autoInterval), 0.0, 127.0);
     }
     if (!useAutoGlide && !useStdGlide) {
         glidePitch_ = newTarget;
@@ -481,7 +499,9 @@ double Atc1Engine::processOneSample(double extSample) {
     // 7. Two discrete analog VCOs (OSC 2 runs first so its raw audio feeds audio-rate X-Mod).
     // estimate: subtle +/-0.4 cent deterministic analog thermal drift.
     driftPhase1_ += 0.23 / sampleRate_;
+    if (driftPhase1_ >= 1.0) driftPhase1_ -= 1.0;
     driftPhase2_ += 0.19 / sampleRate_;
+    if (driftPhase2_ >= 1.0) driftPhase2_ -= 1.0;
     const double drift1 = std::sin(driftPhase1_ * 2.0 * kPi) * 0.004;
     const double drift2 = std::sin(driftPhase2_ * 2.0 * kPi) * 0.004;
 
@@ -573,9 +593,9 @@ double Atc1Engine::processOneSample(double extSample) {
         : 0.0;
 
     const double baseCut = double(params_[static_cast<size_t>(ParamId::VcfCutoff)]);
-    // Keytrack: 64 = ~50%, 127 = 100% (1V/oct = 12.26 cutoff units per octave) around C3 (MIDI 48).
+    // Exact 1V/oct scaling matching cutoffParamToHz (10.66 octaves across 127 units) around C3 (MIDI 48).
     const double keyTrackNorm = double(params_[static_cast<size_t>(ParamId::VcfKeytrack)]) / 127.0;
-    const double keyTrackUnits = (glidePitch_ - 48.0) * (12.26 / 12.0) * keyTrackNorm;
+    const double keyTrackUnits = (glidePitch_ - 48.0) * ((127.0 / 10.66) / 12.0) * keyTrackNorm;
     const double env1Units = env1Mod * (92.0 + accent01 * 38.0);
     const double bendVcfUnits = pitchBendSmooth_ * double(params_[static_cast<size_t>(ParamId::BendVcfAmount)]) * 0.60;
     const double xmodVcfUnits = xmodToVcf ? (osc2Out * xmodAmt * 64.0) : 0.0;

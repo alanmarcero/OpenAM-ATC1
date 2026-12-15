@@ -329,6 +329,86 @@ int main(int argc, char** argv) {
         const double hz16t = Atc1Lfo::clockDivisionToHz(8, 120.0); // 16th triplet @ 120 BPM = 12.0 Hz
         check(std::abs(hz60 - 1.0) < 1e-6 && std::abs(hz120 - 2.0) < 1e-6 && std::abs(hz16t - 12.0) < 1e-6,
               "LFO 2 MIDI Clock Sync frequencies match BPM and beat divisions");
+
+        // ENV 3 Decay vs Release independence (fast Decay while held vs long Release after noteOff).
+        {
+            Atc1Engine eFastRel, eLongRel;
+            eFastRel.prepare(48000.0);
+            eLongRel.prepare(48000.0);
+            Patch pe = makeInitPatch(0);
+            pe.set(ParamId::Osc1Tri, 1); pe.set(ParamId::Osc1Saw, 0);
+            pe.set(ParamId::Mix1, 0); pe.set(ParamId::Mix2, 0);
+            pe.set(ParamId::VcfCutoff, 127);
+            pe.set(ParamId::Env2Attack, 0); pe.set(ParamId::Env2Sustain, 127); pe.set(ParamId::Env2Release, 100);
+            pe.set(ParamId::Env3Dest, 5); // OSC 1 Level
+            pe.set(ParamId::Env3Amount, 127);
+            pe.set(ParamId::Env3Attack, 0);
+            pe.set(ParamId::Env3Decay, 10);
+            pe.set(ParamId::Env3Sustain, 100);
+            pe.set(ParamId::Env3Release, 0); // Fast 1ms release
+            eFastRel.loadPatch(pe, true);
+            pe.set(ParamId::Env3Release, 95); // Slow release
+            eLongRel.loadPatch(pe, true);
+
+            eFastRel.noteOn(60, 110);
+            eLongRel.noteOn(60, 110);
+            std::vector<float> e3L1(4096), e3R1(4096), e3L2(4096), e3R2(4096);
+            eFastRel.processBlock(e3L1.data(), e3R1.data(), nullptr, 4096, 1.0f);
+            eLongRel.processBlock(e3L2.data(), e3R2.data(), nullptr, 4096, 1.0f);
+            eFastRel.noteOff(60);
+            eLongRel.noteOff(60);
+            eFastRel.processBlock(e3L1.data(), e3R1.data(), nullptr, 4096, 1.0f);
+            eLongRel.processBlock(e3L2.data(), e3R2.data(), nullptr, 4096, 1.0f);
+            check(rmsOf(e3L2, 2048, 4096) > rmsOf(e3L1, 2048, 4096) * 2.5,
+                  "ENV 3 Release operates independently of ENV 3 Decay");
+        }
+
+        // 100% VCF Keytrack tracks true 1.000 V/oct self-oscillation through Atc1Engine.
+        {
+            auto measureEngineKeytrackHz = [](int midiNote) {
+                Atc1Engine eng;
+                eng.prepare(48000.0);
+                Patch pk = makeInitPatch(0); // MINI
+                pk.set(ParamId::Mix1, 0); pk.set(ParamId::Mix2, 0);
+                pk.set(ParamId::NoiseLevel, 4); // tiny exciter
+                pk.set(ParamId::VcfCutoff, 52);
+                pk.set(ParamId::VcfResonance, 118);
+                pk.set(ParamId::VcfKeytrack, 127);
+                pk.set(ParamId::Env1Amount, 0);
+                pk.set(ParamId::Env2Attack, 0); pk.set(ParamId::Env2Sustain, 127);
+                eng.loadPatch(pk, true);
+                eng.noteOn(midiNote, 110);
+                std::vector<float> l(16384), r(16384);
+                eng.processBlock(l.data(), r.data(), nullptr, 16384, 1.0f);
+                return estimateZeroCrossHz(l, 48000.0, 8192, 16384);
+            };
+            const double fC3 = measureEngineKeytrackHz(48);
+            const double fC4 = measureEngineKeytrackHz(60);
+            const double ktRatio = fC3 > 20.0 ? (fC4 / fC3) : 0.0;
+            std::printf("  100%% Keytrack self-osc through Atc1Engine: f(C3)=%.1f Hz, f(C4)=%.1f Hz, ratio=%.3f\n",
+                        fC3, fC4, ktRatio);
+            check(ktRatio > 1.97 && ktRatio < 2.03,
+                  "100% VCF Keytrack tracks exact 1.000 V/oct (ratio within 1.97..2.03)");
+        }
+
+        // Smooth cutoff sweep across 4000 Hz has zero oversampling-rate-change click!
+        {
+            FilterCartridgeBank bank;
+            bank.setSampleRate(48000.0);
+            bank.setCartridge(0);
+            double prev = 0.0;
+            double maxJumpNear4k = 0.0;
+            for (int i = 0; i < 4000; ++i) {
+                const double fc = 2500.0 + (double(i) / 4000.0) * 3500.0; // sweeps cleanly across 4000 Hz
+                const double x = 0.35 * std::sin(2.0 * kPi * 220.0 * double(i) / 48000.0);
+                const double y = bank.process(x, fc, 60.0, 0, 0.0);
+                if (i > 500) {
+                    maxJumpNear4k = std::max(maxJumpNear4k, std::abs(y - prev));
+                }
+                prev = y;
+            }
+            check(maxJumpNear4k < 0.05, "Cutoff sweep across 4 kHz has zero oversampling discontinuity glitch");
+        }
     }
 
     // 7. Note Priority (Low / Last / High), Single vs Multi Trigger, EXT IN + EXT IN GATE, CC 121.
@@ -352,6 +432,48 @@ int main(int argc, char** argv) {
         const double fLast = testPrioPitch(1);
         const double fHigh = testPrioPitch(2);
         check(fLow < fLast && fLast < fHigh, "Note Priority orders Low (C4) < Last (E4) < High (C5)");
+
+        // Single vs Multi trigger (m.trig): legato second note re-triggers ENV 1 in Multi mode only.
+        {
+            auto testLegatoCutoff = [](int multiTrig) {
+                Atc1Engine eng;
+                eng.prepare(48000.0);
+                Patch pt = makeInitPatch(0);
+                pt.set(ParamId::VcfCutoff, 28);
+                pt.set(ParamId::VcfKeytrack, 0);
+                pt.set(ParamId::Env1Amount, 100);
+                pt.set(ParamId::Env1Attack, 0);
+                pt.set(ParamId::Env1Decay, 28);
+                pt.set(ParamId::Env1Sustain, 0);
+                pt.set(ParamId::MultiTrig, multiTrig);
+                pt.set(ParamId::NotePriority, 1); // Last
+                eng.loadPatch(pt, true);
+                eng.noteOn(48, 110);
+                std::vector<float> l(4096), r(4096);
+                eng.processBlock(l.data(), r.data(), nullptr, 4096, 1.0f); // let ENV 1 decay to sustain=0
+                eng.noteOn(55, 110); // overlapping legato note
+                eng.processBlock(l.data(), r.data(), nullptr, 128, 1.0f);
+                return eng.lastCutoffHz();
+            };
+            const double cutSingle = testLegatoCutoff(0);
+            const double cutMulti  = testLegatoCutoff(1);
+            check(cutMulti > cutSingle * 4.0, "Multi Trigger re-triggers ENV 1 on legato overlap; Single Trigger does not");
+        }
+
+        // Sustain pedal noteOff clears heldNotesMask while keeping voice gate open.
+        {
+            Atc1Engine susEng;
+            susEng.prepare(48000.0);
+            susEng.loadPatch(makeInitPatch(0), true);
+            susEng.setSustainPedal(true);
+            susEng.noteOn(60, 100);
+            check((susEng.heldNotesMaskLo() & (uint64_t(1) << 60)) != 0, "Sustained key sets heldNotesMaskLo");
+            susEng.noteOff(60);
+            check(susEng.heldNotesMaskLo() == 0 && susEng.isGateActive(),
+                  "Releasing key under sustain pedal clears heldNotesMask while keeping gate active");
+            susEng.setSustainPedal(false);
+            check(!susEng.isGateActive(), "Releasing sustain pedal releases gate");
+        }
 
         // EXT IN with EXT IN THRU / GATE ON passes audio with zero MIDI notes held!
         Atc1Engine extEng;
