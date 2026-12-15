@@ -37,20 +37,35 @@ inline void put(const juce::File &folder, const juce::String &fileName, const ju
         }
         f = folder.getNonexistentChildFile(f.getFileNameWithoutExtension(), f.getFileExtension(), true);
     }
-    if (f.replaceWithData(data.getData(), data.getSize()))
+    if (f.replaceWithData(data.getData(), data.getSize())) {
         r.added++;
-    else
-        r.failed++;
+        return;
+    }
+    r.failed++;
 }
 
-/* files and zips into the folder; ext: the sounds' extension (".p67"); zipToBank: a zip's sounds into a folder of
+inline bool matchesAnyExt(const juce::String &name, const juce::String &exts)
+{
+    if (name.startsWith("._"))
+        return false;
+    juce::StringArray list;
+    list.addTokens(exts, ";,", "");
+    for (const auto &ext : list) {
+        const auto trimmed = ext.trim();
+        if (trimmed.isNotEmpty() && name.endsWithIgnoreCase(trimmed))
+            return true;
+    }
+    return false;
+}
+
+/* files and zips into the folder; ext: semicolon-separated extensions (e.g. ".syx;.mid"); zipToBank: a zip's sounds into a folder of
  * their own, named after the zip (for plugins that show such folders as banks) */
 inline Result importFiles(const juce::Array<juce::File> &files, const juce::File &folder, const juce::String &ext, bool zipToBank = false)
 {
     constexpr int MAXBYTES = 4 << 20;   /* a sound is a few kB: anything bigger is not one */
     Result r;
     folder.createDirectory();
-    auto wanted = [&ext](const juce::String &name) { return name.endsWithIgnoreCase(ext) && !name.startsWith("._"); };
+    auto wanted = [&ext](const juce::String &name) { return matchesAnyExt(name, ext); };
     for (auto &f : files) {
         if (f.hasFileExtension("zip")) {
             juce::ZipFile zip(f);
@@ -79,14 +94,18 @@ inline Result importFiles(const juce::Array<juce::File> &files, const juce::File
             }
             if (zipToBank && dest.findChildFiles(juce::File::findFiles, false).isEmpty())
                 dest.deleteFile();                     /* (no sounds in it: no empty bank) */
-        } else if (wanted(f.getFileName()) && f.getSize() <= MAXBYTES) {
+            continue;
+        }
+        if (wanted(f.getFileName()) && f.getSize() <= MAXBYTES) {
             juce::MemoryBlock mb;
-            if (f.loadFileAsData(mb))
+            if (f.loadFileAsData(mb)) {
                 put(folder, f.getFileName(), mb, r);
-            else
-                r.failed++;
-        } else
-            r.other++;
+                continue;
+            }
+            r.failed++;
+            continue;
+        }
+        r.other++;
     }
     return r;
 }
@@ -135,7 +154,19 @@ inline void choose(juce::Component &owner, const juce::File &folder, const juce:
 {
     auto home = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
     auto start = home.getChildFile("Downloads").isDirectory() ? home.getChildFile("Downloads") : home;
-    auto *fc = new juce::FileChooser("Import " + word + "s (" + ext + " files, or a .zip of them)", start, "*" + ext + ";*.zip",
+    juce::String pattern;
+    juce::StringArray tokens;
+    tokens.addTokens(ext, ";,", "");
+    for (const auto &tok : tokens) {
+        const auto t = tok.trim();
+        if (t.isNotEmpty()) {
+            if (pattern.isNotEmpty()) pattern << ";";
+            pattern << "*" << t;
+        }
+    }
+    if (pattern.isNotEmpty()) pattern << ";";
+    pattern << "*.zip";
+    auto *fc = new juce::FileChooser("Import " + word + "s (" + ext + " or .zip)", start, pattern,
                                      true, false, &window(owner));
     juce::Component::SafePointer<juce::Component> sp(&owner);
     fc->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
@@ -154,20 +185,22 @@ inline void choose(juce::Component &owner, const juce::File &folder, const juce:
                     });
 }
 
-/* a dialog's result: OPEN or IMPORT handled (true), else false */
+/* a dialog's result: OPEN or IMPORT handled (true), otherwise false */
 inline bool handle(int result, juce::Component &owner, const juce::File &folder, const juce::String &ext, const juce::String &word,
                    std::function<void()> reload, bool zipToBank = false)
 {
-    if (result == OPEN)
+    if (result == OPEN) {
         open(folder);
-    else if (result == IMPORT)
+        return true;
+    }
+    if (result == IMPORT) {
         juce::MessageManager::callAsync([sp = juce::Component::SafePointer<juce::Component>(&owner), folder, ext, word, reload, zipToBank] {
             if (sp != nullptr)   /* (after the dialog is gone) */
                 choose(*sp, folder, ext, word, reload, zipToBank);
         });
-    else
-        return false;
-    return true;
+        return true;
+    }
+    return false;
 }
 
 /* the two buttons, for a dialog (after its own) */

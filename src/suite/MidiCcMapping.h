@@ -234,6 +234,9 @@ public:
         return out;
     }
 
+    void markSeeded(bool seeded) noexcept { seeded_ = seeded; }
+    bool isSeeded() const noexcept { return seeded_; }
+
     void writeState(juce::ValueTree &state) const
     {
         if (auto previous = state.getChildWithName("MidiCcMappings"); previous.isValid())
@@ -242,6 +245,8 @@ public:
             state.removeChild(previousLocks, nullptr);
 
         juce::ValueTree mappings("MidiCcMappings");
+        if (seeded_)
+            mappings.setProperty("ccMapSeeded", true, nullptr);
         juce::ValueTree lockedParams("LockedParams");
         for (const auto &entry : entries_) {
             const int cc = entry->binding.load().cc;
@@ -266,7 +271,7 @@ public:
                 lockedParams.appendChild(lockedEntry, nullptr);
             }
         }
-        if (mappings.getNumChildren() != 0)
+        if (mappings.getNumChildren() != 0 || seeded_)
             state.appendChild(mappings, nullptr);
         if (lockedParams.getNumChildren() != 0)
             state.appendChild(lockedParams, nullptr);
@@ -279,7 +284,9 @@ public:
             entry->range.store({0.0f, 1.0f, 0.0f, false});
             entry->locked.store(false, std::memory_order_relaxed);
         }
-        for (const auto &mapping : state.getChildWithName("MidiCcMappings")) {
+        const auto mappingsTree = state.getChildWithName("MidiCcMappings");
+        seeded_ = mappingsTree.isValid() && static_cast<bool>(mappingsTree.getProperty("ccMapSeeded", false));
+        for (const auto &mapping : mappingsTree) {
             if (!mapping.hasType("Mapping"))
                 continue;
             const int cc = mapping.getProperty("cc", -1);
@@ -356,10 +363,11 @@ public:
     bool applyMenuItem(juce::StringRef id, int selection, int firstId = 10000)
     {
         if (selection == firstId - 1) {
-            if (isLearning(id))
+            if (isLearning(id)) {
                 cancelLearn();
-            else
-                startLearn(id);
+                return true;
+            }
+            startLearn(id);
             return true;
         }
         if (selection < firstId || selection > firstId + 128)
@@ -523,7 +531,7 @@ public:
             true);
     }
 
-    void showMenu(juce::String id, juce::Component &anchor)
+    void showMenuAt(juce::String id, juce::Rectangle<int> targetScreenArea, juce::Component &owner)
     {
         juce::PopupMenu menu;
         addLockMenuItem(menu, id, 1);
@@ -543,9 +551,12 @@ public:
         menu.addItem(4, "Copy Value");
         menu.addItem(5, "Paste Value", hasCopiedNorm_);
 
-        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
+        menu.showMenuAsync(
+            juce::PopupMenu::Options()
+                .withTargetScreenArea(targetScreenArea)
+                .withDeletionCheck(owner),
             [this, parameterId = std::move(id), values = std::move(vals),
-             safe = juce::Component::SafePointer<juce::Component>(&anchor)](int selection) {
+             safe = juce::Component::SafePointer<juce::Component>(&owner)](int selection) {
                 if (safe == nullptr || selection == 0)
                     return;
                 if (applyLockMenuItem(parameterId, selection, 1))
@@ -557,6 +568,11 @@ public:
                 if (!applyMenuItem(parameterId, selection, 10000))
                     applyValueMenuItem(parameterId, selection, values, 20000);
             });
+    }
+
+    void showMenu(juce::String id, juce::Component &anchor)
+    {
+        showMenuAt(std::move(id), anchor.getScreenBounds(), anchor);
     }
 
     void showMenu(std::vector<juce::String> ids, juce::Component &anchor)
@@ -701,6 +717,7 @@ private:
     juce::AudioProcessor &processor_;
     std::atomic<std::uint32_t> revision_{0};
     std::atomic<int> learnIndex_{-1};
+    bool seeded_ = false;
     float copiedNorm_ = 0.0f;
     bool hasCopiedNorm_ = false;
     std::vector<std::unique_ptr<Entry>> entries_;

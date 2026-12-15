@@ -10,7 +10,7 @@
 
 namespace pdlg
 {
-/* Documents if the plugin may write there, else the user's AppData (checked once) */
+/* Documents if the plugin may write there, otherwise the user's AppData (checked once) */
 inline juce::File docsOrAppData()
 {
     static juce::File chosen;
