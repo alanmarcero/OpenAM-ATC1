@@ -1,0 +1,228 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (C) 2026 Alan Marcero (OpenAM-ATC1) */
+#include "../sysex/Atc1Sysex.h"
+
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+int gFails = 0;
+
+void check(bool cond, const char* msg) {
+    if (!cond) {
+        std::printf("FAIL: %s\n", msg);
+        ++gFails;
+    }
+}
+
+std::vector<uint8_t> readBinary(const std::string& path) {
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) return {};
+    return std::vector<uint8_t>((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+}
+
+// Builds a minimal Format 0 SMF wrapping a SysEx bank message for .mid import testing.
+std::vector<uint8_t> wrapInSmf(const std::vector<uint8_t>& syx) {
+    std::vector<uint8_t> track;
+    // Delta 0, CC 0 = 0, CC 32 = 2 (Bank 3)
+    track.push_back(0x00u); track.push_back(0xB0u); track.push_back(0x00u); track.push_back(0x00u);
+    track.push_back(0x00u); track.push_back(0xB0u); track.push_back(0x20u); track.push_back(0x02u);
+    // Delta 0, SysEx F0 <vlq len> <bytes after F0>
+    track.push_back(0x00u);
+    track.push_back(0xF0u);
+    const size_t bodyLen = syx.size() - 1;
+    uint8_t vlq[4]{};
+    int n = 0;
+    size_t v = bodyLen;
+    vlq[n++] = static_cast<uint8_t>(v & 0x7Fu);
+    while ((v >>= 7) > 0) vlq[n++] = static_cast<uint8_t>((v & 0x7Fu) | 0x80u);
+    for (int i = n - 1; i >= 0; --i) track.push_back(vlq[i]);
+    track.insert(track.end(), syx.begin() + 1, syx.end());
+    // End of track
+    track.push_back(0x00u); track.push_back(0xFFu); track.push_back(0x2Fu); track.push_back(0x00u);
+
+    std::vector<uint8_t> smf = {
+        'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0,
+        'M', 'T', 'r', 'k',
+        static_cast<uint8_t>((track.size() >> 24) & 0xFFu),
+        static_cast<uint8_t>((track.size() >> 16) & 0xFFu),
+        static_cast<uint8_t>((track.size() >> 8) & 0xFFu),
+        static_cast<uint8_t>(track.size() & 0xFFu)
+    };
+    smf.insert(smf.end(), track.begin(), track.end());
+    return smf;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    using namespace atc1;
+
+    const std::string presetDir = argc > 1 ? std::string(argv[1]) : "presets";
+    int totalPatches = 0;
+
+    // 1. Decode and re-encode all 4 official 01.28.1998 factory banks (512 patches) byte-for-byte.
+    std::vector<uint8_t> bank1Raw;
+    Patch bank1Patch7;
+
+    for (int b = 1; b <= 4; ++b) {
+        const std::string path = presetDir + "/atc1_factory_1998_bank" + std::to_string(b) + ".syx";
+        const auto bytes = readBinary(path);
+        check(bytes.size() == kBankDumpBytes, "Factory bank file is exact 8202 bytes");
+        if (bytes.size() != kBankDumpBytes) continue;
+        if (b == 1) bank1Raw = bytes;
+
+        std::vector<Patch> decoded;
+        check(parseSysexStream(bytes.data(), bytes.size(), decoded), "parseSysexStream succeeds on official factory bank");
+        check(decoded.size() == kBankPatchCount, "Decoded bank has 128 patches");
+        if (decoded.size() != kBankPatchCount) continue;
+
+        totalPatches += static_cast<int>(decoded.size());
+        std::array<Patch, kBankPatchCount> arr{};
+        for (size_t i = 0; i < kBankPatchCount; ++i) {
+            arr[i] = decoded[i];
+            // Single-patch round-trip check
+            const auto single = encodeSingleSysex(arr[i], b - 1, int(i));
+            check(single.size() == kSingleDumpBytes, "Single patch SysEx is 74 bytes");
+            std::vector<Patch> singleDec;
+            check(parseSysexStream(single.data(), single.size(), singleDec) && singleDec.size() == 1,
+                  "Single patch SysEx parses cleanly");
+            if (singleDec.size() == 1) {
+                check(singleDec[0].raw == arr[i].raw, "Single patch raw bytes round-trip bit-for-bit");
+            }
+        }
+
+        const auto reencoded = encodeBankSysex(arr);
+        check(reencoded == bytes, "Re-encoded 8202-byte factory bank matches original byte-for-byte");
+
+        if (b == 1) bank1Patch7 = arr[6]; // 1-based #7 "Black Bubble"
+    }
+    check(totalPatches == 512, "All 512 official 1998 factory patches decoded and verified");
+
+    // 2. Verify golden test vector V1 (Bank 1 Patch #7 "Black Bubble" vs official ATCeditor-Classic).
+    check(bank1Patch7.name == "Black Bubble", "Bank 1 Patch #7 name matches 1996 manual sheet");
+    check(bank1Patch7.get(ParamId::GlideTime) == 13, "V1 GlideTime == 13");
+    check(bank1Patch7.get(ParamId::Lfo1Rate) == 20, "V1 Lfo1Rate == 20");
+    check(bank1Patch7.get(ParamId::Mix1) == 123, "V1 Mix1 == 123");
+    check(bank1Patch7.get(ParamId::Mix2) == 114, "V1 Mix2 == 114");
+    check(bank1Patch7.get(ParamId::Osc1Tri) == 1 && bank1Patch7.get(ParamId::Osc1Saw) == 0 && bank1Patch7.get(ParamId::Osc1Pul) == 0,
+          "V1 OSC1 waves == Tri only");
+    check(bank1Patch7.get(ParamId::Osc2Tri) == 0 && bank1Patch7.get(ParamId::Osc2Saw) == 1 && bank1Patch7.get(ParamId::Osc2Pul) == 0,
+          "V1 OSC2 waves == Saw only");
+    check(bank1Patch7.get(ParamId::Env1Attack) == 47 && bank1Patch7.get(ParamId::Env1Decay) == 119 && bank1Patch7.get(ParamId::Env1Sustain) == 127,
+          "V1 ENV1 ADS == 47/119/127");
+    check(bank1Patch7.get(ParamId::Env1VelSens) == 107, "V1 ENV1 Vel == 107");
+    check(bank1Patch7.get(ParamId::ModWheelDest) == 14, "V1 ModWheelDest == XMOD (14)");
+    check(bank1Patch7.get(ParamId::AftertouchDest) == 11, "V1 AftertouchDest == LF1D (11)");
+    check(bank1Patch7.get(ParamId::Env1Invert) == 1 && bank1Patch7.get(ParamId::Env3Invert) == 0, "V1 Invert == ENV1 only");
+
+    // 3. Single-parameter edit mutates ONLY its own byte/bit and preserves unknown/reserved bytes verbatim.
+    {
+        Patch p = bank1Patch7;
+        p.raw[54] = 0x2Au;
+        p.raw[58] = 0x3Bu;
+        p.raw[63] = 0x4Cu;
+        const auto before = p.raw;
+        p.set(ParamId::VcfCutoff, 99);
+        int changed = 0;
+        for (size_t i = 0; i < kRawPatchBytes; ++i) {
+            if (p.raw[i] != before[i]) {
+                ++changed;
+                check(i == 19, "Editing VcfCutoff mutates only raw byte 19");
+            }
+        }
+        check(changed == 1 && p.raw[19] == 99u, "Exactly 1 byte mutated on cutoff edit");
+        check(p.raw[54] == 0x2Au && p.raw[58] == 0x3Bu && p.raw[63] == 0x4Cu, "Unknown/reserved bytes preserved verbatim");
+
+        // Bitmask edit preserves sibling waveform bits and sync bit.
+        const uint8_t beforeWave = p.raw[14];
+        p.set(ParamId::Osc1Saw, 1);
+        check(p.raw[14] == static_cast<uint8_t>(beforeWave & ~0x02u), "Setting Osc1Saw clears only active-low bit 1");
+    }
+
+    // 4. SMF (.mid) loader extracts embedded SysEx cleanly.
+    if (!bank1Raw.empty()) {
+        const auto smf = wrapInSmf(bank1Raw);
+        std::vector<Patch> fromMid;
+        check(loadSyxOrMidBuffer(smf.data(), smf.size(), fromMid) && fromMid.size() == 128,
+              "SMF .mid SysEx extraction loads all 128 patches");
+    }
+
+    // 5. Malformed, truncated, wrong manufacturer ID, and high-bit-corrupted payloads are rejected.
+    {
+        std::vector<Patch> bad;
+        const uint8_t trunc[] = { 0xF0, 0x00, 0x00, 0x4D, 0x02, 0x01, 0x00, 0x00, 0x00, 0xF7 };
+        check(!parseSysexStream(trunc, sizeof(trunc), bad), "Rejects truncated SysEx");
+
+        auto wrongMfg = encodeSingleSysex(bank1Patch7, 0, 0);
+        wrongMfg[3] = 0x0Eu; // Alesis/wrong ID
+        check(!parseSysexStream(wrongMfg.data(), wrongMfg.size(), bad), "Rejects non-00-00-4D manufacturer ID");
+
+        auto badDataBit = encodeSingleSysex(bank1Patch7, 0, 0);
+        badDataBit[20] = 0x85u; // Illegal >0x7F data byte
+        check(!parseSysexStream(badDataBit.data(), badDataBit.size(), bad), "Rejects >0x7F data byte");
+
+        const uint8_t badSmf[] = { 'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96, 'X', 'X' };
+        check(!loadSyxOrMidBuffer(badSmf, sizeof(badSmf), bad), "Rejects corrupted SMF");
+    }
+
+    // 6. Hardware export caveat detection.
+    {
+        Patch p = makeInitPatch(0);
+        std::string details;
+        check(!hasHardwareExportCaveats(p, details), "Stock MINI LP init patch has zero export caveats");
+        p.set(ParamId::SemFilterMode, 2);
+        check(hasHardwareExportCaveats(p, details) && !details.empty(), "SEM HP mode flags explicit hardware export caveat");
+    }
+
+    // 7. Zero-allocation MidiOutStreamParser: multi-block SysEx, interleaved realtime clock, running status, overflow.
+    {
+        MidiOutStreamParser parser;
+        parser.reset();
+        const uint8_t* outPtr = nullptr;
+        size_t outLen = 0;
+
+        // Interleave 0xF8 MIDI Clock inside an 8202-byte bank dump!
+        int rtCount = 0;
+        int syxCount = 0;
+        for (size_t i = 0; i < bank1Raw.size(); ++i) {
+            if (i == 100 || i == 4000) {
+                const bool okRt = parser.feed(0xF8u, outPtr, outLen);
+                if (okRt && outLen == 1 && outPtr[0] == 0xF8u) ++rtCount;
+            }
+            if (parser.feed(bank1Raw[i], outPtr, outLen)) {
+                if (outLen == bank1Raw.size() && std::memcmp(outPtr, bank1Raw.data(), outLen) == 0) {
+                    ++syxCount;
+                }
+            }
+        }
+        check(rtCount == 2 && syxCount == 1 && !parser.overflowed(),
+              "MidiOutStreamParser reconstructs 8202-byte SysEx across interleaved 0xF8 realtime clocks");
+
+        // Running status 3-byte CC stream.
+        const uint8_t ccStream[] = { 0xB0, 105, 64, 106, 80 };
+        int ccMsgs = 0;
+        for (uint8_t b : ccStream) {
+            if (parser.feed(b, outPtr, outLen) && outLen == 3 && outPtr[0] == 0xB0) ++ccMsgs;
+        }
+        check(ccMsgs == 2, "MidiOutStreamParser handles MIDI running status");
+
+        // Overflow guard rejects oversized SysEx cleanly without crashing.
+        parser.reset();
+        parser.feed(0xF0u, outPtr, outLen);
+        for (size_t i = 0; i < MidiOutStreamParser::kMaxSysexBytes + 128; ++i) {
+            parser.feed(0x01u, outPtr, outLen);
+        }
+        const bool finished = parser.feed(0xF7u, outPtr, outLen);
+        check(!finished && parser.overflowed(), "MidiOutStreamParser overflow guard drops oversized SysEx safely");
+    }
+
+    std::printf("test_atc1_sysex: %s (%d failures, %d factory patches verified)\n",
+                gFails == 0 ? "PASSED" : "FAILED", gFails, totalPatches);
+    return gFails == 0 ? 0 : 1;
+}
