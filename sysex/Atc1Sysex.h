@@ -41,7 +41,9 @@ struct Patch {
 Patch makeInitPatch(int cartridge = 0);
 
 // Decodes a 64-byte ATC-1 SysEx patch record while keeping raw bytes verbatim for lossless round-trip.
-bool decodePatchRaw(const uint8_t* raw64, size_t len, Patch& outPatch, int bankHint = 0, int slotHint = 0);
+// Set `populateName = false` on the real-time audio thread to guarantee zero std::string heap allocations.
+bool decodePatchRaw(const uint8_t* raw64, size_t len, Patch& outPatch,
+                    int bankHint = 0, int slotHint = 0, bool populateName = true);
 
 // Mutates only the field bits for `id` inside `patch.raw`, leaving unknown/reserved bytes untouched.
 void applyParamToRaw(Patch& patch, ParamId id, int val);

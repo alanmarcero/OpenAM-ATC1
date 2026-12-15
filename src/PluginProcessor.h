@@ -162,6 +162,7 @@ private:
         std::array<int, atc1::kParamCount> params{};
         uint64_t seq = 0;
         uint64_t bankSlotSeq = 0;
+        uint64_t uiEpoch = 0;
         int bank = 0;
         int slot = 0;
         int sysexBank = 0;
@@ -181,16 +182,19 @@ private:
     void syncEffectiveParamsToEngine();
     void applyPatchToState(const atc1::Patch& patch, int bankIndex, int slotIndex,
                            const juce::String& name, bool respectLocks, bool resetEnvs);
-    void enqueueAudioPatch(const atc1::Patch& patch, bool resetEnvs);
+    void enqueueAudioPatch(const atc1::Patch& patch, bool resetEnvs, uint64_t uiEpoch);
+    std::array<atc1::Patch, atc1::kBankPatchCount> buildCurrentBankForSysex() const;
     void enqueueBankSysexTransmit();
     void pushAudioPendingEvent(const AudioPendingEvent& ev) noexcept;
-    void discardPendingAudioChanges() const;
+    void discardPendingAudioChangesLocked() const;
+    void reconcilePendingAudioChangesLocked() const;
     bool isGlobalParam(atc1::ParamId id) const;
 
     juce::AudioProcessorValueTreeState apvts_;
     MidiCcMapping midiCc_;
 
     std::array<std::atomic<float>*, atc1::kParamCount> rawParams_{};
+    std::array<int, atc1::kParamCount> audioBaseParams_{};
     std::array<int, atc1::kParamCount> lastAudioParams_{};
     std::atomic<float>* masterGainParam_ = nullptr;
 
@@ -202,6 +206,7 @@ private:
     int bankSelectMsb_ = 0;
     int bankSelectLsb_ = 0;
     int pendingBankSelect_ = 0;
+    bool sawBankMsbSincePc_ = false;
     int modWheelMsb_ = 0;
     int modWheelLsb_ = 0;
 
@@ -214,6 +219,7 @@ private:
     juce::SpinLock pendingPatchLock_;
     atc1::Patch pendingPatch_{};
     bool pendingResetEnvs_ = false;
+    uint64_t pendingPatchEpoch_ = 0;
     std::atomic<bool> hasPendingPatch_{ false };
 
     // Non-blocking SpinLock handoff for authentic MIDI SysEx bank dump transmission.
@@ -232,9 +238,14 @@ private:
     mutable std::atomic<int> audioOverflowExchange_{ 1 }; // bits 0..1 = slot index, bit 2 = dirty flag
     uint64_t audioEventSeq_ = 0;
     uint64_t audioLastPcSeq_ = 0;
+    uint64_t audioObservedUiEpoch_ = 0;
     int audioLastPcBank_ = 0;
     int audioLastPcSlot_ = 0;
+    uint64_t lastAppliedEventSeq_ = 0;
     uint64_t lastAppliedBankSlotSeq_ = 0;
+    uint64_t uiPatchEpoch_ = 0;
+    mutable std::atomic<uint64_t> reconciledAudioSeq_{ 0 };
+    mutable std::atomic<bool> reconcilingApvts_{ false };
     mutable juce::CriticalSection audioPendingReadMutex_;
 
     // Immutable 4x128 embedded factory banks + user bank protected by bankMutex_ (UI/state thread only).

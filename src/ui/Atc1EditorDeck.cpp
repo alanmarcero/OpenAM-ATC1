@@ -32,12 +32,13 @@ Atc1EditorDeck::Atc1EditorDeck() {
 
 juce::String Atc1EditorDeck::bankPatchReadoutText(int activeBank, int activeSlot) {
     const int clampedBank = std::clamp(activeBank, 0, OpenAMAtc1Processor::kTotalBanks - 1);
-    const int clampedSlot = std::max(0, activeSlot);
     if (clampedBank < OpenAMAtc1Processor::kFactoryBankCount) {
+        const int clampedSlot = std::clamp(activeSlot, 0, static_cast<int>(atc1::kBankPatchCount) - 1);
         const int num = clampedBank * static_cast<int>(atc1::kBankPatchCount) + clampedSlot + 1;
         return "B" + juce::String(clampedBank + 1) + ":" + juce::String(num).paddedLeft('0', 3)
              + " " + juce::String(atc1::cartridgeShortLabel(clampedBank));
     }
+    const int clampedSlot = std::max(0, activeSlot);
     return "USR:" + juce::String(clampedSlot + 1).paddedLeft('0', 3);
 }
 
@@ -337,7 +338,8 @@ void Atc1EditorDeck::paint(juce::Graphics& g,
                            const OpenAMAtc1Processor::UiSnapshot& snap,
                            int hoveredSlot,
                            int activeSlot,
-                           int hoveredAction) const {
+                           int hoveredAction,
+                           bool hoveredBankPatch) const {
     // Machined top seam separating Keyboard Deck from Full Parameter Editor expansion module.
     g.setColour(juce::Colour(kColSeamDark));
     g.fillRect(0.0f, kDeckTopY, kLogicalWidth, 2.5f);
@@ -463,10 +465,13 @@ void Atc1EditorDeck::paint(juce::Graphics& g,
                                           bankPatchBounds_.getWidth(), 13.0f),
                    juce::Justification::centred, false);
 
-        const auto bpAccent = cartridgeAccent(std::min(snap.activeBank, 3));
-        g.setColour(juce::Colour(kColPillBg));
+        const int bpCartIdx = (snap.activeBank < OpenAMAtc1Processor::kFactoryBankCount)
+            ? snap.activeBank
+            : std::clamp(snap.paramValue(atc1::ParamId::CartridgeType), 0, 3);
+        const auto bpAccent = cartridgeAccent(bpCartIdx);
+        g.setColour(juce::Colour(hoveredBankPatch ? 0xff1a1e28 : kColPillBg));
         g.fillRoundedRectangle(bankPatchPillBounds_, 3.0f);
-        g.setColour(bpAccent.withAlpha(0.62f));
+        g.setColour(bpAccent.withAlpha(hoveredBankPatch ? 0.92f : 0.62f));
         g.drawRoundedRectangle(bankPatchPillBounds_, 3.0f, 1.0f);
 
         g.setColour(juce::Colour(kColInkLight));

@@ -103,7 +103,8 @@ Patch makeInitPatch(int cartridge) {
     return p;
 }
 
-bool decodePatchRaw(const uint8_t* raw64, size_t len, Patch& outPatch, int bankHint, int slotHint) {
+bool decodePatchRaw(const uint8_t* raw64, size_t len, Patch& outPatch,
+                    int bankHint, int slotHint, bool populateName) {
     if (raw64 == nullptr || len != kRawPatchBytes) return false;
     if (!isAll7Bit(raw64, kRawPatchBytes)) return false;
 
@@ -199,7 +200,9 @@ bool decodePatchRaw(const uint8_t* raw64, size_t len, Patch& outPatch, int bankH
 
     outPatch.sourceBank = std::clamp(bankHint, 0, 3);
     outPatch.sourceSlot = std::clamp(slotHint, 0, 127);
-    outPatch.name = factoryPatchName(outPatch.sourceBank, outPatch.sourceSlot);
+    if (populateName) {
+        outPatch.name = factoryPatchName(outPatch.sourceBank, outPatch.sourceSlot);
+    }
     return true;
 }
 

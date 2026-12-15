@@ -177,6 +177,7 @@ private:
     int dragEditorSlot_ = -1;
     int hoveredEditorSlot_ = -1;
     int hoveredEditorAction_ = 0;
+    bool hoveredBankPatch_ = false;
     int hoveredPad_ = -1;
     int pressedPad_ = -1;
     int hoveredCart_ = -1;

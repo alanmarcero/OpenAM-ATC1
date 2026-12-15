@@ -625,7 +625,10 @@ void Atc1Panel::paintTopBar(juce::Graphics& g) const {
     const juce::String bankShort = (snap_.activeBank < 4)
         ? ("BANK " + juce::String(snap_.activeBank + 1) + ": " + juce::String(atc1::cartridgeShortLabel(snap_.activeBank)))
         : "USER BANK";
-    drawBarBtn(bankBtnRect_, "", cartridgeAccent(std::min(snap_.activeBank, 3)), false);
+    const int topBankCart = (snap_.activeBank < OpenAMAtc1Processor::kFactoryBankCount)
+        ? snap_.activeBank
+        : std::clamp(snap_.paramValue(atc1::ParamId::CartridgeType), 0, 3);
+    drawBarBtn(bankBtnRect_, "", cartridgeAccent(topBankCart), false);
     g.setColour(juce::Colour(kColInkLight));
     g.setFont(fontSemi(11.6f));
     g.drawText(bankShort, bankBtnRect_.withTrimmedRight(20.0f).withTrimmedLeft(8.0f), juce::Justification::centredLeft, false);
@@ -1013,7 +1016,7 @@ void Atc1Panel::paint(juce::Graphics& g) {
     paintWheelsAndKeybedDynamic(g);
 
     if (expanded_) {
-        editorDeck_.paint(g, snap_, hoveredEditorSlot_, dragEditorSlot_, hoveredEditorAction_);
+        editorDeck_.paint(g, snap_, hoveredEditorSlot_, dragEditorSlot_, hoveredEditorAction_, hoveredBankPatch_);
     }
 
     g.restoreState();
@@ -1302,8 +1305,10 @@ void Atc1Panel::triggerExportDialog() {
 void Atc1Panel::triggerExportBankDialog() {
     const auto dir = processor_.getStorageFolder();
     dir.createDirectory();
-    const int bankNum = std::clamp(snap_.activeBank, 0, 3) + 1;
-    const auto suggested = dir.getChildFile("ATC1_Bank_" + juce::String(bankNum) + ".syx");
+    const juce::String bankFileName = (snap_.activeBank == OpenAMAtc1Processor::kUserBankIndex)
+        ? "ATC1_User_Bank.syx"
+        : ("ATC1_Bank_" + juce::String(std::clamp(snap_.activeBank, 0, 3) + 1) + ".syx");
+    const auto suggested = dir.getChildFile(bankFileName);
 
     auto* fc = new juce::FileChooser("Export Authentic ATC-1 128-Patch Bank (.syx)", suggested,
                                      "*.syx", true, false, &pfio::window(*this));
@@ -1369,23 +1374,28 @@ void Atc1Panel::mouseMove(const juce::MouseEvent& e) {
 
     const int nextSlot = expanded_ ? editorDeck_.hitTestSlot(pt) : -1;
     const int nextAct = expanded_ ? editorDeck_.hitTestAction(pt) : 0;
+    const bool nextBp = expanded_ && editorDeck_.bankPatchPillBounds().contains(pt);
 
     if (nextPad != hoveredPad_ || nextCart != hoveredCart_
-        || nextSlot != hoveredEditorSlot_ || nextAct != hoveredEditorAction_) {
+        || nextSlot != hoveredEditorSlot_ || nextAct != hoveredEditorAction_
+        || nextBp != hoveredBankPatch_) {
         hoveredPad_ = nextPad;
         hoveredCart_ = nextCart;
         hoveredEditorSlot_ = nextSlot;
         hoveredEditorAction_ = nextAct;
+        hoveredBankPatch_ = nextBp;
         repaint();
     }
 }
 
 void Atc1Panel::mouseExit(const juce::MouseEvent&) {
-    if (hoveredPad_ != -1 || hoveredCart_ != -1 || hoveredEditorSlot_ != -1 || hoveredEditorAction_ != 0) {
+    if (hoveredPad_ != -1 || hoveredCart_ != -1 || hoveredEditorSlot_ != -1
+        || hoveredEditorAction_ != 0 || hoveredBankPatch_) {
         hoveredPad_ = -1;
         hoveredCart_ = -1;
         hoveredEditorSlot_ = -1;
         hoveredEditorAction_ = 0;
+        hoveredBankPatch_ = false;
         repaint();
     }
 }
@@ -1893,6 +1903,11 @@ void Atc1Panel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheel
 
     // Full Editor slot wheel (boundary no-op handled by applyDiscreteEditorParam).
     if (!expanded_) return;
+    if (editorDeck_.bankPatchPillBounds().contains(pt)) {
+        processor_.uiStepProgram(-dir);
+        refreshSnapshot();
+        return;
+    }
     const int slotIdx = editorDeck_.hitTestSlot(pt);
     if (slotIdx < 0) return;
     const auto& slot = editorDeck_.slots()[static_cast<size_t>(slotIdx)];

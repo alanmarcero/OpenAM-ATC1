@@ -46,7 +46,8 @@ public:
                const OpenAMAtc1Processor::UiSnapshot& snap,
                int hoveredSlot,
                int activeSlot,
-               int hoveredAction) const;
+               int hoveredAction,
+               bool hoveredBankPatch = false) const;
 
     int hitTestSlot(juce::Point<float> logicalPt) const;
     int hitTestSegment(int slotIndex, juce::Point<float> logicalPt) const;

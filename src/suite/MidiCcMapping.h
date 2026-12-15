@@ -49,6 +49,15 @@ public:
         }
     }
 
+    class ScopedSuppressAutoClear
+    {
+    public:
+        explicit ScopedSuppressAutoClear(const MidiCcMapping &) noexcept { ++autoClearSuppressDepth(); }
+        ~ScopedSuppressAutoClear() noexcept { --autoClearSuppressDepth(); }
+        ScopedSuppressAutoClear(const ScopedSuppressAutoClear &) = delete;
+        ScopedSuppressAutoClear &operator=(const ScopedSuppressAutoClear &) = delete;
+    };
+
     float valueFor(const std::atomic<float> *raw) const noexcept
     {
         if (raw == nullptr)
@@ -57,6 +66,20 @@ public:
         if (found != byRaw_.end())
             return found->second->effectiveValue();
         return raw->load();
+    }
+
+    bool tryGetOverride(const std::atomic<float> *raw, float &outValue) const noexcept
+    {
+        if (raw == nullptr)
+            return false;
+        const auto found = byRaw_.find(raw);
+        if (found == byRaw_.end())
+            return false;
+        const float v = found->second->binding.load().value;
+        if (!std::isfinite(v))
+            return false;
+        outValue = v;
+        return true;
     }
 
     float valueFor(juce::StringRef id) const noexcept
@@ -153,11 +176,13 @@ public:
         }
 
         const float rawNorm = static_cast<float>(std::clamp(value, 0, 127)) / 127.0f;
+        bool matched = false;
         bool applied = false;
         for (const auto &entry : entries_) {
             auto binding = entry->binding.load();
             if (binding.cc != cc)
                 continue;
+            matched = true;
             const auto rng = entry->range.load();
             float shaped = rawNorm;
             if (rng.invert)
@@ -166,20 +191,23 @@ public:
                 shaped = std::pow(std::clamp(shaped, 0.0f, 1.0f), std::pow(2.5f, -rng.curve));
             const float norm = std::clamp(rng.minNorm + shaped * (rng.maxNorm - rng.minNorm), 0.0f, 1.0f);
             const float mapped = entry->parameter.convertFrom0to1(norm);
-            if (entry->binding.compare_exchange_strong(binding, {cc, mapped}))
+            while (binding.cc == cc && !entry->binding.compare_exchange_weak(binding, {cc, mapped})) {}
+            if (binding.cc == cc)
                 applied = true;
         }
         if (applied)
             revision_.fetch_add(1, std::memory_order_relaxed);
-        return applied;
+        return matched;
     }
 
     std::uint32_t revision() const noexcept { return revision_.load(std::memory_order_relaxed); }
 
     void clearOverride(juce::StringRef id) noexcept
     {
-        if (auto *entry = find(id))
-            entry->clearOverride();
+        if (auto *entry = find(id)) {
+            if (entry->clearOverride())
+                revision_.fetch_add(1, std::memory_order_relaxed);
+        }
     }
 
     bool hasOverride(juce::StringRef id) const noexcept
@@ -257,8 +285,8 @@ public:
         return out;
     }
 
-    void markSeeded(bool seeded) noexcept { seeded_ = seeded; }
-    bool isSeeded() const noexcept { return seeded_; }
+    void markSeeded(bool seeded) noexcept { seeded_.store(seeded, std::memory_order_relaxed); }
+    bool isSeeded() const noexcept { return seeded_.load(std::memory_order_relaxed); }
 
     void writeState(juce::ValueTree &state) const
     {
@@ -267,8 +295,9 @@ public:
         if (auto previousLocks = state.getChildWithName("LockedParams"); previousLocks.isValid())
             state.removeChild(previousLocks, nullptr);
 
+        const bool isSeededNow = seeded_.load(std::memory_order_relaxed);
         juce::ValueTree mappings("MidiCcMappings");
-        if (seeded_)
+        if (isSeededNow)
             mappings.setProperty("ccMapSeeded", true, nullptr);
         juce::ValueTree lockedParams("LockedParams");
         for (const auto &entry : entries_) {
@@ -294,7 +323,7 @@ public:
                 lockedParams.appendChild(lockedEntry, nullptr);
             }
         }
-        if (mappings.getNumChildren() != 0 || seeded_)
+        if (mappings.getNumChildren() != 0 || isSeededNow)
             state.appendChild(mappings, nullptr);
         if (lockedParams.getNumChildren() != 0)
             state.appendChild(lockedParams, nullptr);
@@ -308,7 +337,8 @@ public:
             entry->locked.store(false, std::memory_order_relaxed);
         }
         const auto mappingsTree = state.getChildWithName("MidiCcMappings");
-        seeded_ = mappingsTree.isValid() && static_cast<bool>(mappingsTree.getProperty("ccMapSeeded", false));
+        seeded_.store(mappingsTree.isValid() && static_cast<bool>(mappingsTree.getProperty("ccMapSeeded", false)),
+                      std::memory_order_relaxed);
         for (const auto &mapping : mappingsTree) {
             if (!mapping.hasType("Mapping"))
                 continue;
@@ -696,18 +726,28 @@ private:
         }
         ~Entry() override { parameter.removeListener(this); }
 
-        void parameterValueChanged(int, float) override { clearOverride(); }
+        void parameterValueChanged(int, float) override
+        {
+            if (autoClearSuppressDepth() == 0)
+                clearOverride();
+        }
         void parameterGestureChanged(int, bool starting) override
         {
-            if (starting)
+            if (starting && autoClearSuppressDepth() == 0)
                 clearOverride();
         }
 
-        void clearOverride() noexcept
+        bool clearOverride() noexcept
         {
             auto previous = binding.load();
-            while (std::isfinite(previous.value)
-                   && !binding.compare_exchange_weak(previous, {previous.cc, kUnsetValue})) {}
+            bool cleared = false;
+            while (std::isfinite(previous.value)) {
+                if (binding.compare_exchange_weak(previous, {previous.cc, kUnsetValue})) {
+                    cleared = true;
+                    break;
+                }
+            }
+            return cleared;
         }
 
         float effectiveValue() const noexcept
@@ -737,10 +777,16 @@ private:
         return found != byId_.end() ? found->second : nullptr;
     }
 
+    static int &autoClearSuppressDepth() noexcept
+    {
+        thread_local int depth = 0;
+        return depth;
+    }
+
     juce::AudioProcessor &processor_;
     std::atomic<std::uint32_t> revision_{0};
     std::atomic<int> learnIndex_{-1};
-    bool seeded_ = false;
+    std::atomic<bool> seeded_{false};
     float copiedNorm_ = 0.0f;
     bool hasCopiedNorm_ = false;
     std::vector<std::unique_ptr<Entry>> entries_;

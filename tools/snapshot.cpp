@@ -656,13 +656,86 @@ void runAllUiInvariants(const juce::File& tempStorage) {
             check(msbSnap.activeBank == 2 && msbSnap.activeSlot == 3,
                   "Bank Select CC 0 = 2 followed by CC 32 = 0 selects Bank 3 cleanly");
 
-            // MIDI PC followed by CC 105 = 120 before getUiSnapshot() must preserve CC 105 = 120!
+            // Subsequent LSB-only CC 32 = 0 + PC 4 must cleanly return to Bank 1 (index 0) after PC cleared MSB latch!
+            juce::MidiBuffer lsbReturn;
+            lsbReturn.addEvent(juce::MidiMessage::controllerEvent(1, 32, 0), 0);
+            lsbReturn.addEvent(juce::MidiMessage::programChange(1, 4), 2);
+            pumpAudio(headless, 1, 256, &lsbReturn);
+            const auto lsbSnap = headless.getUiSnapshot();
+            check(lsbSnap.activeBank == 0 && lsbSnap.activeSlot == 4,
+                  "LSB-only CC 32 = 0 cleanly returns to Bank 1 after prior CC 0 MSB Bank Select");
+
+            // MIDI PC followed by CC 105 = 120 & CC 7 = 42 before getUiSnapshot() must preserve overrides
+            // without baking them into APVTS, so CC 121 cleanly restores Patch #10's original values!
+            const int pc10OrigCutoff = headless.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff);
+            (void)pc10OrigCutoff;
+            headless.uiSelectProgram(2, 10);
+            const int expectedPc10Cut = headless.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff);
+            const int expectedPc10Vol = headless.getUiSnapshot().paramValue(atc1::ParamId::PatchVolume);
+            headless.uiSelectProgram(0, 0);
+            pumpAudio(headless, 1, 256);
+
             juce::MidiBuffer pcThenCc;
-            pcThenCc.addEvent(juce::MidiMessage::programChange(1, 10), 0);
+            pcThenCc.addEvent(juce::MidiMessage::controllerEvent(1, 32, 2), 0);
+            pcThenCc.addEvent(juce::MidiMessage::programChange(1, 10), 2);
             pcThenCc.addEvent(juce::MidiMessage::controllerEvent(1, 105, 120), 16);
+            pcThenCc.addEvent(juce::MidiMessage::controllerEvent(1, 7, 42), 20);
             pumpAudio(headless, 2, 256, &pcThenCc);
-            check(headless.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == 120,
-                  "MIDI CC arriving after audio-thread Program Change is preserved on reconciliation");
+            const auto postPcCcSnap = headless.getUiSnapshot();
+            check(postPcCcSnap.paramValue(atc1::ParamId::VcfCutoff) == 120
+                  && postPcCcSnap.paramValue(atc1::ParamId::PatchVolume) == 42
+                  && headless.midiCc().hasOverride("vcf_cutoff")
+                  && headless.midiCc().hasOverride("patch_vol"),
+                  "MIDI CCs arriving after audio-thread Program Change remain runtime overrides on reconciliation");
+
+            juce::MidiBuffer resetPostPcCc;
+            resetPostPcCc.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 0);
+            pumpAudio(headless, 2, 256, &resetPostPcCc);
+            const auto afterRstPcSnap = headless.getUiSnapshot();
+            check(afterRstPcSnap.paramValue(atc1::ParamId::VcfCutoff) == expectedPc10Cut
+                  && afterRstPcSnap.paramValue(atc1::ParamId::PatchVolume) == expectedPc10Vol
+                  && !headless.midiCc().hasOverride("vcf_cutoff")
+                  && !headless.midiCc().hasOverride("patch_vol"),
+                  "CC 121 after reconciled post-PC CCs restores PC patch APVTS values (never baked overrides)");
+
+            // Headless audio-thread Live SysEx -> CC 102 override -> CC 121 BEFORE getUiSnapshot()
+            // must restore to the Live SysEx patch's silent Mix1=0, NOT stale pre-SysEx APVTS Mix1=120!
+            {
+                headless.uiInitPatch();
+                headless.uiSetParam(atc1::ParamId::Osc1Saw, 1);
+                headless.uiSetParam(atc1::ParamId::Mix1, 120);
+                headless.uiSetParam(atc1::ParamId::Mix2, 0);
+                headless.uiSetParam(atc1::ParamId::NoiseLevel, 0);
+                headless.uiSetParam(atc1::ParamId::VcfCutoff, 110);
+                headless.uiSetParam(atc1::ParamId::Env2Attack, 0);
+                headless.uiSetParam(atc1::ParamId::Env2Sustain, 127);
+                headless.uiSetParam(atc1::ParamId::PatchVolume, 115);
+                pumpAudio(headless, 2, 256);
+
+                atc1::Patch silentSyx = atc1::makeInitPatch(0);
+                silentSyx.set(atc1::ParamId::Mix1, 0);
+                silentSyx.set(atc1::ParamId::Mix2, 0);
+                silentSyx.set(atc1::ParamId::NoiseLevel, 0);
+                silentSyx.set(atc1::ParamId::VcfCutoff, 110);
+                silentSyx.set(atc1::ParamId::Env2Attack, 0);
+                silentSyx.set(atc1::ParamId::Env2Sustain, 127);
+                const auto silentSyxVec = atc1::encodeSingleSysex(silentSyx, 2, 78);
+
+                juce::MidiBuffer syxThenCc;
+                syxThenCc.addEvent(juce::MidiMessage::createSysExMessage(silentSyxVec.data() + 1, static_cast<int>(silentSyxVec.size() - 2)), 0);
+                syxThenCc.addEvent(juce::MidiMessage::noteOn(1, 60, juce::uint8(110)), 2);
+                syxThenCc.addEvent(juce::MidiMessage::controllerEvent(1, 102, 120), 4);
+                const auto loudOverride = pumpAudio(headless, 6, 256, &syxThenCc);
+
+                // Deliberately do NOT call getUiSnapshot() before CC 121!
+                juce::MidiBuffer headlessRst;
+                headlessRst.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 0);
+                const auto silentRestored = pumpAudio(headless, 8, 256, &headlessRst);
+                check(loudOverride.rms > 0.02 && silentRestored.rms < 0.002,
+                      "Headless CC 121 before UI poll restores audio-thread Live SysEx Mix1=0, not stale APVTS Mix1=120");
+                headless.uiPanic();
+                pumpAudio(headless, 2, 256);
+            }
 
             // Live incoming single-patch MIDI SysEx updates UI & saved state!
             atc1::Patch liveSyx = atc1::makeInitPatch(3);
@@ -770,6 +843,67 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                     }
                 }
                 check(gotUiSyx, "Deck 4 SYX DUMP button emits authentic 8,202-byte 00 00 4D bank SysEx");
+
+                // Scroll wheel over Deck 4 BANK / PATCH pill steps programs cleanly.
+                const int beforeBpSlot = proc.getUiSnapshot().activeSlot;
+                const auto bpPt = panel.logicalToComponent(deck.bankPatchPillBounds().getCentre());
+                juce::MouseWheelDetails bpWheel{};
+                bpWheel.deltaY = -1.0f;
+                panel.mouseWheelMove(makeMouseEvent(panel, bpPt, juce::ModifierKeys()), bpWheel);
+                check(proc.getUiSnapshot().activeSlot != beforeBpSlot,
+                      "Mouse wheel over Deck 4 BANK / PATCH pill steps program cleanly");
+            }
+
+            // User Bank SYX DUMP & exportCurrentBankSysex must dump User Bank patches (with current edits), not Factory Bank 4!
+            {
+                headless.uiInitPatch();
+                headless.uiSetParam(atc1::ParamId::VcfCutoff, 99);
+                headless.uiSetParam(atc1::ParamId::VcfResonance, 77);
+                check(headless.saveCurrentToUserBank("User Dump Check"), "Save custom patch for User Bank SysEx dump");
+                const int userCount = headless.getBankPatchCount(OpenAMAtc1Processor::kUserBankIndex);
+                int userDumpSlot = -1;
+                for (int u = 0; u < userCount; ++u) {
+                    if (headless.getPatchName(OpenAMAtc1Processor::kUserBankIndex, u) == "User Dump Check") {
+                        userDumpSlot = u;
+                        break;
+                    }
+                }
+                check(userDumpSlot >= 0, "Saved User Dump Check patch located in User Bank");
+                if (userDumpSlot >= 0) {
+                    headless.uiSelectProgram(OpenAMAtc1Processor::kUserBankIndex, userDumpSlot);
+                    headless.uiSetParam(atc1::ParamId::VcfCutoff, 103); // Live edit on top of User Bank slot
+                    headless.uiSendBankSysex();
+
+                    juce::AudioBuffer<float> uTxAudio(2, 256);
+                    uTxAudio.clear();
+                    juce::MidiBuffer uTxMidi;
+                    headless.processBlock(uTxAudio, uTxMidi);
+                    std::vector<atc1::Patch> dumpedPatches;
+                    for (const auto meta : uTxMidi) {
+                        const auto m = meta.getMessage();
+                        if (m.isSysEx() && m.getRawDataSize() == static_cast<int>(atc1::kBankDumpBytes)) {
+                            atc1::parseSysexStream(m.getRawData(), static_cast<size_t>(m.getRawDataSize()), dumpedPatches);
+                        }
+                    }
+                    check(dumpedPatches.size() == atc1::kBankPatchCount
+                          && dumpedPatches[static_cast<size_t>(userDumpSlot)].get(atc1::ParamId::VcfCutoff) == 103
+                          && dumpedPatches[static_cast<size_t>(userDumpSlot)].get(atc1::ParamId::VcfResonance) == 77,
+                          "User Bank SYX DUMP transmits User Bank patches + live edit (not clamped Factory Bank 4)");
+
+                    const auto userBankFile = tempStorage.getChildFile("test_user_bank_export.syx");
+                    juce::String userCaveat;
+                    check(headless.exportCurrentBankSysex(userBankFile, userCaveat),
+                          "exportCurrentBankSysex succeeds on User Bank");
+                    juce::MemoryBlock expMb;
+                    std::vector<atc1::Patch> exportedPatches;
+                    if (userBankFile.loadFileAsData(expMb)) {
+                        atc1::parseSysexStream(static_cast<const uint8_t*>(expMb.getData()), expMb.getSize(), exportedPatches);
+                    }
+                    check(exportedPatches.size() == atc1::kBankPatchCount
+                          && exportedPatches[static_cast<size_t>(userDumpSlot)].get(atc1::ParamId::VcfCutoff) == 103
+                          && exportedPatches[static_cast<size_t>(userDumpSlot)].get(atc1::ParamId::VcfResonance) == 77,
+                          "exportCurrentBankSysex exports User Bank patches + live edit cleanly");
+                }
             }
 
             // 3c. Fallback CC 5 (Glide Time), CC 7 (Patch Volume), CC 65 (Glide On/Off) UI/Engine sync & CC 121 / UI edit reset.
@@ -860,8 +994,9 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                       && burstSnap.paramValue(atc1::ParamId::VcfResonance) == 83,
                       "SPSC AudioPendingEvent queue reconciles multi-PC burst + trailing live SysEx cleanly");
 
-                // Concurrent getStateInformation() contention must NEVER drop the final audio-thread Program Change.
+                // Concurrent getStateInformation() + getUiSnapshot() contention must NEVER race, go backward, or drop final PC!
                 std::atomic<bool> stopStateLoop{ false };
+                std::atomic<int> backwardDrops{ 0 };
                 std::thread stateHammer([&]() {
                     juce::MemoryBlock mb;
                     while (!stopStateLoop.load(std::memory_order_acquire)) {
@@ -869,18 +1004,78 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                         headless.getStateInformation(mb);
                     }
                 });
-                for (int step = 0; step < 12; ++step) {
+                std::thread uiHammer([&]() {
+                    int maxSlotSeen = -1;
+                    while (!stopStateLoop.load(std::memory_order_acquire)) {
+                        const auto s = headless.getUiSnapshot();
+                        if (s.activeBank == 0 && s.activeSlot < maxSlotSeen) {
+                            backwardDrops.fetch_add(1, std::memory_order_relaxed);
+                        }
+                        if (s.activeBank == 0 && s.activeSlot > maxSlotSeen) {
+                            maxSlotSeen = s.activeSlot;
+                        }
+                    }
+                });
+                for (int step = 0; step < 120; ++step) {
                     juce::MidiBuffer stepPc;
-                    stepPc.addEvent(juce::MidiMessage::controllerEvent(1, 32, step % 4), 0);
-                    stepPc.addEvent(juce::MidiMessage::programChange(1, 20 + step), 4);
+                    stepPc.addEvent(juce::MidiMessage::controllerEvent(1, 32, 0), 0);
+                    stepPc.addEvent(juce::MidiMessage::programChange(1, step), 4);
                     pumpAudio(headless, 1, 256, &stepPc);
                 }
                 stopStateLoop.store(true, std::memory_order_release);
                 stateHammer.join();
+                uiHammer.join();
 
                 const auto finalSnap = headless.getUiSnapshot();
-                check(finalSnap.activeBank == (11 % 4) && finalSnap.activeSlot == 31,
-                      "Wait-free SPSC queue never drops Program Change under concurrent getStateInformation() contention");
+                check(backwardDrops.load() == 0 && finalSnap.activeBank == 0 && finalSnap.activeSlot == 119,
+                      "Wait-free SPSC queue stays strictly monotonic and never drops Program Change under dual contention");
+
+                // Concurrent reconciliation of older Silent SysEx must NEVER clobber audio engine back from newer Loud SysEx!
+                {
+                    atc1::Patch silentP = atc1::makeInitPatch(0);
+                    silentP.set(atc1::ParamId::Mix1, 0);
+                    silentP.set(atc1::ParamId::Mix2, 0);
+                    silentP.set(atc1::ParamId::NoiseLevel, 0);
+                    silentP.set(atc1::ParamId::VcfCutoff, 110);
+                    silentP.set(atc1::ParamId::Env2Attack, 0);
+                    silentP.set(atc1::ParamId::Env2Sustain, 127);
+
+                    atc1::Patch loudP = atc1::makeInitPatch(0);
+                    loudP.set(atc1::ParamId::Osc1Saw, 1);
+                    loudP.set(atc1::ParamId::Mix1, 120);
+                    loudP.set(atc1::ParamId::Mix2, 0);
+                    loudP.set(atc1::ParamId::NoiseLevel, 0);
+                    loudP.set(atc1::ParamId::VcfCutoff, 110);
+                    loudP.set(atc1::ParamId::Env2Attack, 0);
+                    loudP.set(atc1::ParamId::Env2Sustain, 127);
+
+                    const auto silentBytes = atc1::encodeSingleSysex(silentP, 0, 1);
+                    const auto loudBytes = atc1::encodeSingleSysex(loudP, 0, 2);
+
+                    std::atomic<bool> stopClobber{ false };
+                    std::thread clobberReader([&]() {
+                        while (!stopClobber.load(std::memory_order_acquire)) {
+                            const auto s = headless.getUiSnapshot();
+                            (void)s;
+                        }
+                    });
+                    for (int k = 0; k < 40; ++k) {
+                        juce::MidiBuffer pairBuf;
+                        pairBuf.addEvent(juce::MidiMessage::createSysExMessage(silentBytes.data() + 1, static_cast<int>(silentBytes.size() - 2)), 0);
+                        pairBuf.addEvent(juce::MidiMessage::createSysExMessage(loudBytes.data() + 1, static_cast<int>(loudBytes.size() - 2)), 16);
+                        pumpAudio(headless, 1, 256, &pairBuf);
+                    }
+                    stopClobber.store(true, std::memory_order_release);
+                    clobberReader.join();
+
+                    juce::MidiBuffer playNote;
+                    playNote.addEvent(juce::MidiMessage::noteOn(1, 60, juce::uint8(110)), 0);
+                    const auto finalAudio = pumpAudio(headless, 6, 256, &playNote);
+                    check(finalAudio.rms > 0.02 && headless.getUiSnapshot().paramValue(atc1::ParamId::Mix1) == 120,
+                          "Concurrent reconciliation of older SysEx never clobbers audio engine back from newer SysEx");
+                    headless.uiPanic();
+                    pumpAudio(headless, 2, 256);
+                }
 
                 // 40 headless Program Changes with ZERO intermediate polls (> 16 FIFO capacity) must retain exact #40!
                 for (int step = 0; step < 40; ++step) {
