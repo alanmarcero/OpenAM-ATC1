@@ -158,6 +158,7 @@ if(OPENAMATC1_BUILD_PLUGIN)
             atc1_core
             OpenAMATC1Data
             juce::juce_audio_utils
+            $<$<PLATFORM_ID:Linux>:atomic>
         PUBLIC
             juce::juce_recommended_config_flags)
 
@@ -195,6 +196,7 @@ if(OPENAMATC1_BUILD_PLUGIN)
             atc1_core
             OpenAMATC1Data
             juce::juce_audio_utils
+            $<$<PLATFORM_ID:Linux>:atomic>
             juce::juce_recommended_config_flags)
     endif()
 endif()

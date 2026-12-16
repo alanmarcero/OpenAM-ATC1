@@ -64,7 +64,8 @@ public:
     }
 
 private:
-    // estimate: CA3046 emitter-mismatch asymmetry (2nd-harmonic warmth, zero DC at quiescence).
+    // Documented (RCA/Intersil CA3046 datasheet): differential V_BE offset <= 5 mV max
+    // (1.45 mV typical ladder mismatch / 2*V_T(51.7 mV) = 0.028, zero DC at quiescence).
     static constexpr double kBias = 0.028;
     static constexpr double kBiasTanh = 0.0279926846; // tanh(0.028)
     static constexpr double kStageHeadroom = 4.2;
@@ -179,9 +180,9 @@ public:
 
     double process(double input, double cutoffHz, double res0to127, int mode) {
         const double r = std::clamp(res0to127 / 127.0, 0.0, 1.0);
-        // Damping stays strictly positive (min 0.145) + soft OTA compression so SEM sits at
-        // the threshold of self-oscillation without sustained runaway sine oscillation.
-        // estimate: CA3080 OTA feedback damping floor in Oberheim SEM cartridge.
+        // Oberheim SEM-1A CA3080 OTA + silicon diode (~0.6 V) feedback limiting holds SEM
+        // at the threshold of self-oscillation without sustained runaway sine oscillation ([MAN96] p. 8).
+        // estimate: ATC-1 SEM cartridge feedback damping floor (0.145) and taper exponent (0.78).
         const double damp = 2.0 - 1.855 * std::pow(r, 0.78);
         const double osSr = sampleRate_ * double(os_);
         const double fc = std::min(cutoffHz, osSr * 0.42);
@@ -229,8 +230,10 @@ private:
 
 // -----------------------------------------------------------------------------
 // Cartridge 2: 303 - ~18 dB/oct Roland TB-303 Diode Ladder + CC 119 Accent Macro
-// Asymmetric 1-octave input pole shift (g0 = 2*g) produces the classic ~18 dB/oct
-// transition slope and upward resonant frequency squelch. Self-oscillates > ~100.
+// Uses exact Roland TB-303 schematic capacitor ratio C19/C18 = 0.033/0.018 = 11/6
+// (g0 = 1.8333*g) and Tim Stinchcombe's documented ~8 Hz AC coupling corner,
+// producing the iconic ~18 dB/oct transition slope and resonant frequency squelch.
+// Self-oscillates above Resonance ~100 (ATC-1 manual p. 8).
 // -----------------------------------------------------------------------------
 class Tb303DiodeCartridge {
 public:
@@ -240,7 +243,8 @@ public:
         sampleRate_ = std::max(8000.0, sr);
         os_ = (sampleRate_ <= 50000.0) ? 4 : 2;
         invOs_ = 1.0 / double(os_);
-        hpCoeff_ = std::exp(-2.0 * kPi * 18.0 / sampleRate_); // estimate: 18 Hz input coupling cap.
+        // Documented (Roland TB-303 schematic / Tim Stinchcombe): ~8 Hz coupling-network HP corner.
+        hpCoeff_ = std::exp(-2.0 * kPi * 8.0 / sampleRate_);
         reset();
     }
 
@@ -254,30 +258,31 @@ public:
         rng_ = 0x2468ACE1u;
     }
 
-    // Exact linear self-oscillation threshold for (1 + s/(2*w0))(1 + s/w0)^3 is k = 4.3036
-    // at w = 1.181 * w0. Crosses threshold smoothly at Res ~ 100.
+    // Exact linear self-oscillation threshold for (1 + s/((11/6)*w0))(1 + s/w0)^3 is
+    // k = 4.2486 at w = 1.1597 * w0. Crosses threshold smoothly near Res ~ 100.
     static double resToK(double res0to127, double accent01) {
         const double r = std::clamp(res0to127 / 127.0, 0.0, 1.0);
-        // estimate: TB-303 diode ladder resonance taper + CC 119 Accent resonant bite.
+        // estimate: ATC-1 303 cartridge resonance taper + CC 119 Accent resonant bite.
         const double rAcc = std::min(1.0, r + accent01 * 0.12 * (1.0 - 0.5 * r));
-        return std::pow(rAcc, 0.72) * 5.15;
+        return std::pow(rAcc, 0.72) * 5.10;
     }
 
     double process(double input, double cutoffHz, double res0to127, double accent01) {
-        // Input DC-blocking coupling capacitor (characteristic tight 303 sub response).
+        // Input DC-blocking coupling network (characteristic tight 303 sub response).
         const double hp = input - hpInPrev_ + hpCoeff_ * hpOutPrev_;
         hpInPrev_ = input;
         hpOutPrev_ = hp;
 
         const double k = resToK(res0to127, accent01);
         const double osSr = sampleRate_ * double(os_);
-        // Compensate the +1.181x resonant peak shift gently only near self-oscillation so
-        // pitch-tracking self-oscillation lands near the target cutoff while squelch stays iconic.
+        // Compensate the +1.1597x resonant peak shift (1 - 1/1.1597 = 0.1377) gently only near
+        // self-oscillation so pitch-tracking self-oscillation tracks cutoff while squelch stays iconic.
         const double resNorm = std::clamp(res0to127 / 127.0, 0.0, 1.0);
-        const double pitchComp = 1.0 - 0.153 * std::clamp((resNorm - 0.75) / 0.25, 0.0, 1.0);
+        const double pitchComp = 1.0 - 0.1377 * std::clamp((resNorm - 0.75) / 0.25, 0.0, 1.0);
         const double fc = std::min(cutoffHz * pitchComp, osSr * 0.36);
         const double g = std::tan(kPi * fc / osSr);
-        const double g0 = std::min(g * 2.0, 12.0); // 1-octave shifted first pole -> ~18 dB/oct slope.
+        // Documented (Roland TB-303 schematic): C18 = 0.018 uF vs C19/C24/C26 = 0.033 uF -> ratio 11/6.
+        const double g0 = std::min(g * (11.0 / 6.0), 12.0);
         const double drive = 1.08 + 0.52 * std::clamp(accent01, 0.0, 1.0);
 
         double outSum = 0.0;

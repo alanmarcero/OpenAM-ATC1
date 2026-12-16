@@ -28,10 +28,10 @@ int OpenAMAtc1Editor::computeFittedWidth(int desiredWidth, float logicalW, float
     return std::max(minWidth, w);
 }
 
-OpenAMAtc1Editor::OpenAMAtc1Editor(OpenAMAtc1Processor& processor)
-    : juce::AudioProcessorEditor(&processor),
-      processor_(processor),
-      panel_(processor, [this](bool) {
+OpenAMAtc1Editor::OpenAMAtc1Editor(OpenAMAtc1Processor& proc)
+    : juce::AudioProcessorEditor(&proc),
+      processor_(proc),
+      panel_(proc, [this](bool) {
           applyAspectAndSize(getWidth() > 0 ? getWidth() : kDefaultEditorW, true);
       }) {
     setWantsKeyboardFocus(true);
@@ -71,12 +71,12 @@ void OpenAMAtc1Editor::applyAspectAndSize(int desiredWidth, bool persistScale) {
     const int fittedH = std::max(320, juce::roundToInt(static_cast<double>(fittedW) / aspect));
 
     applyingSize_ = true;
-    if (auto* constrainer = getConstrainer()) {
-        constrainer->setFixedAspectRatio(aspect);
-        constrainer->setSizeLimits(kMinEditorW,
-                                   std::max(300, juce::roundToInt(static_cast<double>(kMinEditorW) / aspect)),
-                                   kMaxEditorW,
-                                   juce::roundToInt(static_cast<double>(kMaxEditorW) / aspect));
+    if (auto* boundsConstrainer = getConstrainer()) {
+        boundsConstrainer->setFixedAspectRatio(aspect);
+        boundsConstrainer->setSizeLimits(kMinEditorW,
+                                         std::max(300, juce::roundToInt(static_cast<double>(kMinEditorW) / aspect)),
+                                         kMaxEditorW,
+                                         juce::roundToInt(static_cast<double>(kMaxEditorW) / aspect));
     }
     setSize(fittedW, fittedH);
     panel_.setBounds(getLocalBounds());

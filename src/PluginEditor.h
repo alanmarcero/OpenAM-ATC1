@@ -10,7 +10,7 @@
 
 class OpenAMAtc1Editor final : public juce::AudioProcessorEditor {
 public:
-    explicit OpenAMAtc1Editor(OpenAMAtc1Processor& processor);
+    explicit OpenAMAtc1Editor(OpenAMAtc1Processor& proc);
     ~OpenAMAtc1Editor() override;
 
     void paint(juce::Graphics& g) override;

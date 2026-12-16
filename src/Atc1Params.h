@@ -237,51 +237,51 @@ inline constexpr const char* kLfoWaveLong[6] = {
     "1: Triangle", "2: Square", "3: Saw Up", "4: Saw Down", "5: Noise", "6: Random (S&H)"
 };
 
-// Matches the 12 LFO destinations in the 1996 ATC-1 manual (p. 16).
+// Verified unified hardware ordering across official Studio Electronics ATCeditor patches & 1998 banks.
 inline constexpr const char* kLfoDestShort[12] = {
-    "1&2F", "O1 F", "O2 F", "O1 PW", "O2 PW", "O1 LV",
-    "O2 LV", "XMOD", "NOIS", "VCF", "RES", "VOL"
+    "1&2F", "O1 F", "O2 F", "O1 LV", "O2 LV", "XMOD",
+    "NOIS", "VCF", "RES", "O1 PW", "O2 PW", "VOL"
 };
 inline constexpr const char* kLfoDestLed[12] = {
-    "12F", "O1F", "O2F", "O1P", "O2P", "O1L",
-    "O2L", "CrS", "nSE", "UCF", "rES", "VOL"
+    "12F", "O1F", "O2F", "O1L", "O2L", "CrS",
+    "nSE", "UCF", "rES", "O1P", "O2P", "VOL"
 };
 inline constexpr const char* kLfoDestLong[12] = {
-    "OSC 1+2 Pitch", "OSC 1 Freq", "OSC 2 Freq", "OSC 1 PW",
-    "OSC 2 PW", "OSC 1 Level", "OSC 2 Level", "X-Mod Amount",
-    "Noise Level", "VCF Cutoff", "VCF Resonance", "VCA Volume"
+    "OSC 1+2 Pitch", "OSC 1 Freq", "OSC 2 Freq", "OSC 1 Level",
+    "OSC 2 Level", "X-Mod Amount", "Noise Level", "VCF Cutoff",
+    "VCF Resonance", "OSC 1 PW", "OSC 2 PW", "VCA Volume"
 };
 
-// Matches the 14 ENV 3 destinations in the 1996 ATC-1 manual (p. 11).
+// Verified unified hardware ordering across official Studio Electronics ATCeditor patches & 1998 banks.
 inline constexpr const char* kEnv3DestShort[14] = {
-    "1&2F", "O1 F", "O2 F", "O1 PW", "O2 PW", "O1 LV", "NOIS",
-    "O2 LV", "XMOD", "RES", "L1 R", "L1 D", "L2 R", "L2 D"
+    "1&2F", "O1 F", "O2 F", "O1 LV", "O2 LV", "XMOD", "NOIS",
+    "RES", "O1 PW", "O2 PW", "L1 R", "L1 D", "L2 R", "L2 D"
 };
 inline constexpr const char* kEnv3DestLed[14] = {
-    "12F", "O1F", "O2F", "O1P", "O2P", "O1L", "nSE",
-    "O2L", "CrS", "rES", "L1r", "L1d", "L2r", "L2d"
+    "12F", "O1F", "O2F", "O1L", "O2L", "CrS", "nSE",
+    "rES", "O1P", "O2P", "L1r", "L1d", "L2r", "L2d"
 };
 inline constexpr const char* kEnv3DestLong[14] = {
-    "Main Pitch", "OSC 1 Freq", "OSC 2 Freq", "OSC 1 PW",
-    "OSC 2 PW", "OSC 1 Level", "Noise Level", "OSC 2 Level",
-    "X-Mod Level", "Filter Res", "LFO 1 Rate", "LFO 1 Depth",
+    "Main Pitch", "OSC 1 Freq", "OSC 2 Freq", "OSC 1 Level",
+    "OSC 2 Level", "X-Mod Level", "Noise Level", "Filter Res",
+    "OSC 1 PW", "OSC 2 PW", "LFO 1 Rate", "LFO 1 Depth",
     "LFO 2 Rate", "LFO 2 Depth"
 };
 
-// Matches the 16 Mod Wheel / Pressure destinations in the 1996 ATC-1 manual (p. 16).
+// Verified unified hardware ordering across official Studio Electronics ATCeditor patches & 1998 banks.
 inline constexpr const char* kModDestShort[16] = {
-    "O1 F", "O2 F", "O1 PW", "O2 PW", "O1 LV", "O2 LV", "VCF", "RES",
-    "E1 A", "E3 A", "L1 R", "L1 D", "L2 R", "L2 D", "XMOD", "NOIS"
+    "O1 F", "O2 F", "O1 LV", "O2 LV", "XMOD", "NOIS", "VCF", "RES",
+    "O1 PW", "O2 PW", "L1 R", "L1 D", "L2 R", "L2 D", "E1 A", "E3 A"
 };
 inline constexpr const char* kModDestLed[16] = {
-    "O1F", "O2F", "O1P", "O2P", "O1L", "O2L", "UCF", "rES",
-    "E1A", "E3A", "L1r", "L1d", "L2r", "L2d", "CrS", "nSE"
+    "O1F", "O2F", "O1L", "O2L", "CrS", "nSE", "UCF", "rES",
+    "O1P", "O2P", "L1r", "L1d", "L2r", "L2d", "E1A", "E3A"
 };
 inline constexpr const char* kModDestLong[16] = {
-    "OSC 1 Freq", "OSC 2 Freq", "OSC 1 PW", "OSC 2 PW",
-    "OSC 1 Level", "OSC 2 Level", "VCF Cutoff", "VCF Resonance",
-    "ENV 1 Amount", "ENV 3 Amount", "LFO 1 Rate", "LFO 1 Depth",
-    "LFO 2 Rate", "LFO 2 Depth", "X-Mod Level", "Noise Level"
+    "OSC 1 Freq", "OSC 2 Freq", "OSC 1 Level", "OSC 2 Level",
+    "X-Mod Level", "Noise Level", "VCF Cutoff", "VCF Resonance",
+    "OSC 1 PW", "OSC 2 PW", "LFO 1 Rate", "LFO 1 Depth",
+    "LFO 2 Rate", "LFO 2 Depth", "ENV 1 Amount", "ENV 3 Amount"
 };
 
 // Matches the 8 LFO 2 MIDI clock divisions in the 1996 ATC-1 manual (p. 13).
@@ -365,7 +365,7 @@ inline const std::array<ParamSpec, kParamCount>& allParams() {
         { ParamId::Lfo2Rate,      "lfo2_rate",  GroupId::Lfo, SectionId::Yellow,   "LFO 2 Rate",     "L2 RATE", 72, 0, 127, 20, false, kCartAll, ControlKind::Knob, ParamFormat::Unipolar127 },
         { ParamId::Lfo2Depth,     "lfo2_depth", GroupId::Lfo, SectionId::Yellow,   "LFO 2 Depth",    "L2 DPTH", 73, 0, 127,  0, false, kCartAll, ControlKind::Knob, ParamFormat::Unipolar127 },
         { ParamId::Lfo2Wave,      "lfo2_wave",  GroupId::Lfo, SectionId::Yellow,   "LFO 2 Waveform", "L2 WAVE", kNoCc, 0, 5, 0, false, kCartAll, ControlKind::Menu, ParamFormat::LfoWave },
-        { ParamId::Lfo2Dest,      "lfo2_dest",  GroupId::Lfo, SectionId::Yellow,   "LFO 2 Target",   "L2 DEST", kNoCc, 0, 11, 9, false, kCartAll, ControlKind::Menu, ParamFormat::LfoDest },
+        { ParamId::Lfo2Dest,      "lfo2_dest",  GroupId::Lfo, SectionId::Yellow,   "LFO 2 Target",   "L2 DEST", kNoCc, 0, 11, 7, false, kCartAll, ControlKind::Menu, ParamFormat::LfoDest },
         { ParamId::Lfo2KeySync,   "lfo2_ksync", GroupId::Lfo, SectionId::Yellow,   "LFO 2 Key Sync", "L2 SYNC", kNoCc, 0, 1, 0, false, kCartAll, ControlKind::Toggle, ParamFormat::KeySync },
         { ParamId::Lfo2ClockSync, "lfo2_clk",   GroupId::Lfo, SectionId::CoralRed, "LFO 2 MIDI Clk", "CLK",     kNoCc, 0, 8, 0, false, kCartAll, ControlKind::Menu, ParamFormat::ClockSync },
         // PERFORMANCE: MOD, BEND, GLIDE, TRIGGER (11)
@@ -379,7 +379,7 @@ inline const std::array<ParamSpec, kParamCount>& allParams() {
         { ParamId::GlideTime,         "glide_time",      GroupId::Perf, SectionId::Orange,   "Glide Rate",        "RATE",    kNoCc, 0, 127, 0, false, kCartAll, ControlKind::Knob, ParamFormat::Unipolar127 },
         { ParamId::AutoGlideInterval, "auto_glide",      GroupId::Perf, SectionId::Orange,   "Auto-Glide Int",    "AUTO",    kNoCc, -64, 63, 0, true, kCartAll, ControlKind::Knob, ParamFormat::AutoGlideSt },
         { ParamId::MultiTrig,         "m_trig",          GroupId::Perf, SectionId::CoralRed, "Trigger Mode",      "TRIG",    kNoCc, 0, 1, 0, false, kCartAll, ControlKind::Toggle, ParamFormat::TrigMode },
-        { ParamId::NotePriority,      "note_prio",       GroupId::Perf, SectionId::CoralRed, "Note Priority",     "PRIO",    kNoCc, 0, 2, 0, false, kCartAll, ControlKind::Segmented, ParamFormat::NotePrio },
+        { ParamId::NotePriority,      "note_prio",       GroupId::Perf, SectionId::CoralRed, "Note Priority",     "PRIO",    kNoCc, 0, 2, 1, false, kCartAll, ControlKind::Segmented, ParamFormat::NotePrio },
         // GLOBAL (3)
         { ParamId::MasterTune,      "master_tune", GroupId::Global, SectionId::Orange,   "Master Tune",      "TUNE",    kNoCc, -50, 50, 0, true, kCartAll, ControlKind::Knob, ParamFormat::MasterCents },
         { ParamId::OctaveTranspose, "oct_trans",   GroupId::Global, SectionId::Orange,   "Octave Transpose", "OCT",     kNoCc, -1, 1, 0, true, kCartAll, ControlKind::Segmented, ParamFormat::OctaveTrans },

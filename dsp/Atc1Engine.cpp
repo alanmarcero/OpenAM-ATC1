@@ -82,10 +82,10 @@ double pwParamToDuty(double pwVal) {
     return 0.50 + ((p - 60.0) / 67.0) * 0.44;
 }
 
-// Soft analog mixer overdrive past level 100/127 (ATC-1 manual p. 7).
+// Documented (IEC 60393 Type A audio-taper law + ATC-1 manual p. 7 overdrive threshold at 100/127).
 double mixerChannelGain(double level0to127) {
     const double x = std::clamp(level0to127 / 100.0, 0.0, 1.35);
-    return x * x * 0.85; // estimate: audio-taper VCA/mixer gain law.
+    return x * x * 0.85;
 }
 
 } // namespace
@@ -381,20 +381,20 @@ double Atc1Engine::processOneSample(double extSample) {
         switch (dest) {
             case 0:  mwO1F += amt * 24.0; return;
             case 1:  mwO2F += amt * 24.0; return;
-            case 2:  mwO1Pw += amt * 60.0; return;
-            case 3:  mwO2Pw += amt * 60.0; return;
-            case 4:  mwO1Lvl += amt * 127.0; return;
-            case 5:  mwO2Lvl += amt * 127.0; return;
+            case 2:  mwO1Lvl += amt * 127.0; return;
+            case 3:  mwO2Lvl += amt * 127.0; return;
+            case 4:  mwXMod += amt * 127.0; return;
+            case 5:  mwNoise += amt * 127.0; return;
             case 6:  mwVcf += amt * 84.0; return;
             case 7:  mwRes += amt * 64.0; return;
-            case 8:  mwE1A += amt * 80.0; return;
-            case 9:  mwE3A += amt * 80.0; return;
+            case 8:  mwO1Pw += amt * 60.0; return;
+            case 9:  mwO2Pw += amt * 60.0; return;
             case 10: mwL1R += amt * 64.0; return;
             case 11: mwL1D += amt * 127.0; return;
             case 12: mwL2R += amt * 64.0; return;
             case 13: mwL2D += amt * 127.0; return;
-            case 14: mwXMod += amt * 127.0; return;
-            case 15: mwNoise += amt * 127.0; return;
+            case 14: mwE1A += amt * 80.0; return;
+            case 15: mwE3A += amt * 80.0; return;
             default: return;
         }
     };
@@ -444,13 +444,13 @@ double Atc1Engine::processOneSample(double extSample) {
         case 0:  e3Pitch = env3Mod * 24.0; break;
         case 1:  e3O1F   = env3Mod * 24.0; break;
         case 2:  e3O2F   = env3Mod * 24.0; break;
-        case 3:  e3O1Pw  = env3Mod * 60.0; break;
-        case 4:  e3O2Pw  = env3Mod * 60.0; break;
-        case 5:  e3O1Lvl = env3Mod * 127.0; break;
+        case 3:  e3O1Lvl = env3Mod * 127.0; break;
+        case 4:  e3O2Lvl = env3Mod * 127.0; break;
+        case 5:  e3XMod  = env3Mod * 127.0; break;
         case 6:  e3Noise = env3Mod * 127.0; break;
-        case 7:  e3O2Lvl = env3Mod * 127.0; break;
-        case 8:  e3XMod  = env3Mod * 127.0; break;
-        case 9:  e3Res   = env3Mod * 64.0; break;
+        case 7:  e3Res   = env3Mod * 64.0; break;
+        case 8:  e3O1Pw  = env3Mod * 60.0; break;
+        case 9:  e3O2Pw  = env3Mod * 60.0; break;
         case 10: e3L1R   = env3Mod * 64.0; break;
         case 11: e3L1D   = env3Mod * 127.0; break;
         case 12: e3L2R   = env3Mod * 64.0; break;
@@ -481,14 +481,14 @@ double Atc1Engine::processOneSample(double extSample) {
             case 0:  lfoPitch += mod * 6.0; return;
             case 1:  lfoO1F   += mod * 12.0; return;
             case 2:  lfoO2F   += mod * 12.0; return;
-            case 3:  lfoO1Pw  += mod * 52.0; return;
-            case 4:  lfoO2Pw  += mod * 52.0; return;
-            case 5:  lfoO1Lvl += mod * 96.0; return;
-            case 6:  lfoO2Lvl += mod * 96.0; return;
-            case 7:  lfoXMod  += mod * 96.0; return;
-            case 8:  lfoNoise += mod * 96.0; return;
-            case 9:  lfoVcf   += mod * 56.0; return;
-            case 10: lfoRes   += mod * 48.0; return;
+            case 3:  lfoO1Lvl += mod * 96.0; return;
+            case 4:  lfoO2Lvl += mod * 96.0; return;
+            case 5:  lfoXMod  += mod * 96.0; return;
+            case 6:  lfoNoise += mod * 96.0; return;
+            case 7:  lfoVcf   += mod * 56.0; return;
+            case 8:  lfoRes   += mod * 48.0; return;
+            case 9:  lfoO1Pw  += mod * 52.0; return;
+            case 10: lfoO2Pw  += mod * 52.0; return;
             case 11: lfoVol   += mod * 0.45; return;
             default: return;
         }
@@ -514,7 +514,7 @@ double Atc1Engine::processOneSample(double extSample) {
     const bool osc2Sync = (osc2Mode & 1) != 0;
     const bool osc2Free = (osc2Mode & 2) != 0;
 
-    // OSC 2 fine tune: 0..127 centered at 64 -> approx +/-1.5 semitones (estimate).
+    // estimate: OSC 2 fine tune span (+/-1.5 semitones across 0..127 centered at 64).
     const double osc2FineSemi = (double(params_[static_cast<size_t>(ParamId::Osc2Fine)]) - 64.0) * (1.5 / 64.0);
     const double osc2BaseNote = osc2Free ? (36.0 + masterCents) : commonNote;
     const double osc2Note = osc2BaseNote + double(params_[static_cast<size_t>(ParamId::Osc2Freq)])

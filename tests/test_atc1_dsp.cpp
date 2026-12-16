@@ -340,7 +340,7 @@ int main(int argc, char** argv) {
             pe.set(ParamId::Mix1, 0); pe.set(ParamId::Mix2, 0);
             pe.set(ParamId::VcfCutoff, 127);
             pe.set(ParamId::Env2Attack, 0); pe.set(ParamId::Env2Sustain, 127); pe.set(ParamId::Env2Release, 100);
-            pe.set(ParamId::Env3Dest, 5); // OSC 1 Level
+            pe.set(ParamId::Env3Dest, 3); // OSC 1 Level (verified hardware ordinal 3)
             pe.set(ParamId::Env3Amount, 127);
             pe.set(ParamId::Env3Attack, 0);
             pe.set(ParamId::Env3Decay, 10);

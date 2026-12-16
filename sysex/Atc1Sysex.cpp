@@ -120,11 +120,14 @@ bool decodePatchRaw(const uint8_t* raw64, size_t len, Patch& outPatch,
     setClamped(ParamId::GlideTime, raw64[0]);
     setClamped(ParamId::Lfo1Rate, raw64[1]);
     setClamped(ParamId::Lfo1Depth, raw64[2]);
-    setClamped(ParamId::Lfo1Dest, raw64[3] <= 11u ? int(raw64[3]) : 0);
+    // Bytes 3 & 7: low 4 bits = LFO destination (0..11), bit 4 (0x10) = LFO Key Sync, bit 5 (0x20) = Phase Invert.
+    setClamped(ParamId::Lfo1Dest, (raw64[3] & 0x0Fu) <= 11u ? int(raw64[3] & 0x0Fu) : 0);
+    setClamped(ParamId::Lfo1KeySync, (raw64[3] & 0x10u) != 0u ? 1 : 0);
     setClamped(ParamId::Lfo1Wave, raw64[4] <= 5u ? int(raw64[4]) : 0);
     setClamped(ParamId::Lfo2Rate, raw64[5]);
     setClamped(ParamId::Lfo2Depth, raw64[6]);
-    setClamped(ParamId::Lfo2Dest, raw64[7] <= 11u ? int(raw64[7]) : 9);
+    setClamped(ParamId::Lfo2Dest, (raw64[7] & 0x0Fu) <= 11u ? int(raw64[7] & 0x0Fu) : 7);
+    setClamped(ParamId::Lfo2KeySync, (raw64[7] & 0x10u) != 0u ? 1 : 0);
     setClamped(ParamId::Lfo2Wave, raw64[8] <= 5u ? int(raw64[8]) : int(raw64[8] & 0x07u));
     setClamped(ParamId::Osc1Freq, raw64[9]);
     setClamped(ParamId::Osc2Freq, raw64[10]);
@@ -172,7 +175,8 @@ bool decodePatchRaw(const uint8_t* raw64, size_t len, Patch& outPatch,
     setClamped(ParamId::Env3VelSens, raw64[39]);
 
     setClamped(ParamId::MultiTrig, raw64[40] != 0u ? 1 : 0);
-    setClamped(ParamId::NotePriority, raw64[41] == 1u ? 1 : 0);
+    // Verified across 4 official ATCeditor patches (#4,#11,#52=LAST->0; #7=LOW->1): hardware 0=LAST, 1=LOW.
+    setClamped(ParamId::NotePriority, raw64[41] == 1u ? 0 : 1);
     setClamped(ParamId::BendOscRange, raw64[42]);
     setClamped(ParamId::BendVcfAmount, raw64[43]);
     setClamped(ParamId::GlideOn, (raw64[44] & 0x01u) != 0u ? 1 : 0);
@@ -196,7 +200,8 @@ bool decodePatchRaw(const uint8_t* raw64, size_t len, Patch& outPatch,
 
     const int cart = raw64[55] <= 3u ? int(raw64[55]) : std::clamp(bankHint, 0, 3);
     setClamped(ParamId::CartridgeType, cart);
-    setClamped(ParamId::SemFilterMode, 0); // Stock 1996 SEM cartridge is LP only.
+    // Byte 56 = 1 selects SEM BP on ATC-X patches; all 1998 stock ATC-1 SEM patches have byte 56 in {0, 127} -> LP (0).
+    setClamped(ParamId::SemFilterMode, (cart == 1 && raw64[56] == 1u) ? 1 : 0);
 
     outPatch.sourceBank = std::clamp(bankHint, 0, 3);
     outPatch.sourceSlot = std::clamp(slotHint, 0, 127);
@@ -221,11 +226,21 @@ void applyParamToRaw(Patch& patch, ParamId id, int val) {
         case ParamId::GlideTime:         patch.raw[0] = u; return;
         case ParamId::Lfo1Rate:          patch.raw[1] = u; return;
         case ParamId::Lfo1Depth:         patch.raw[2] = u; return;
-        case ParamId::Lfo1Dest:          patch.raw[3] = u; return;
+        case ParamId::Lfo1Dest:
+            patch.raw[3] = static_cast<uint8_t>((patch.raw[3] & 0xF0u) | (u & 0x0Fu));
+            return;
+        case ParamId::Lfo1KeySync:
+            patch.raw[3] = static_cast<uint8_t>((patch.raw[3] & 0xEFu) | (v != 0 ? 0x10u : 0x00u));
+            return;
         case ParamId::Lfo1Wave:          patch.raw[4] = u; return;
         case ParamId::Lfo2Rate:          patch.raw[5] = u; return;
         case ParamId::Lfo2Depth:         patch.raw[6] = u; return;
-        case ParamId::Lfo2Dest:          patch.raw[7] = u; return;
+        case ParamId::Lfo2Dest:
+            patch.raw[7] = static_cast<uint8_t>((patch.raw[7] & 0xF0u) | (u & 0x0Fu));
+            return;
+        case ParamId::Lfo2KeySync:
+            patch.raw[7] = static_cast<uint8_t>((patch.raw[7] & 0xEFu) | (v != 0 ? 0x10u : 0x00u));
+            return;
         case ParamId::Lfo2Wave:          patch.raw[8] = static_cast<uint8_t>((patch.raw[8] & 0xF8u) | (u & 0x07u)); return;
         case ParamId::Osc1Freq:          patch.raw[9] = u; return;
         case ParamId::Osc2Freq:          patch.raw[10] = u; return;
@@ -264,7 +279,7 @@ void applyParamToRaw(Patch& patch, ParamId id, int val) {
         case ParamId::Env2VelSens:       patch.raw[38] = u; return;
         case ParamId::Env3VelSens:       patch.raw[39] = u; return;
         case ParamId::MultiTrig:         patch.raw[40] = v != 0 ? 1u : 0u; return;
-        case ParamId::NotePriority:      patch.raw[41] = v == 0 ? 0u : 1u; return;
+        case ParamId::NotePriority:      patch.raw[41] = v == 0 ? 1u : 0u; return;
         case ParamId::BendOscRange:      patch.raw[42] = u; return;
         case ParamId::BendVcfAmount:     patch.raw[43] = u; return;
         case ParamId::GlideOn:
@@ -297,14 +312,20 @@ void applyParamToRaw(Patch& patch, ParamId id, int val) {
         case ParamId::CartridgeType:
             patch.raw[55] = static_cast<uint8_t>(std::clamp(v, 0, 3));
             return;
+        case ParamId::SemFilterMode:
+            if (v == 1) {
+                patch.raw[56] = 1u;
+                return;
+            }
+            if (v == 0 && patch.raw[56] == 1u) {
+                patch.raw[56] = 0u;
+            }
+            return;
         // Global/plugin-only parameters do not map into the 64-byte hardware patch record.
         case ParamId::ExtInLevel:
         case ParamId::ExtInThru:
-        case ParamId::SemFilterMode:
         case ParamId::Accent303:
         case ParamId::PatchVolume:
-        case ParamId::Lfo1KeySync:
-        case ParamId::Lfo2KeySync:
         case ParamId::MasterTune:
         case ParamId::MidiChannel:
         case ParamId::Count:
@@ -313,16 +334,20 @@ void applyParamToRaw(Patch& patch, ParamId id, int val) {
 }
 
 std::vector<uint8_t> encodeSingleSysex(const Patch& patch, int bankIdx, int slotIdx) {
+    (void)bankIdx;
+    (void)slotIdx;
+    // Verified official Studio Electronics 74-byte single-patch dump header (ATCX_BassAndBooty11.mid):
+    // F0 00 00 4D 02 00 00 00 01 <64 raw bytes> F7.
     std::vector<uint8_t> out(kSingleDumpBytes, 0u);
     out[0] = 0xF0u;
     out[1] = kSeMfgId0;
     out[2] = kSeMfgId1;
     out[3] = kSeMfgId2;
     out[4] = kAtcModelId;
-    out[5] = kCmdSingleDump;
-    out[6] = static_cast<uint8_t>(std::clamp(bankIdx, 0, 3));
-    out[7] = static_cast<uint8_t>(std::clamp(slotIdx, 0, 127));
-    out[8] = 0x00u;
+    out[5] = kCmdBankDump;
+    out[6] = 0x00u;
+    out[7] = 0x00u;
+    out[8] = kCountSingleDump;
     std::memcpy(out.data() + kBankHeaderBytes, patch.raw.data(), kRawPatchBytes);
     out[kSingleDumpBytes - 1] = 0xF7u;
     return out;
@@ -374,7 +399,7 @@ bool parseSysexStream(const uint8_t* data, size_t len, std::vector<Patch>& outPa
 
         if (!hasAtcHeader(msg, msgLen)) continue;
 
-        if (msgLen == kBankDumpBytes && msg[5] == kCmdBankDump) {
+        if (msgLen == kBankDumpBytes && msg[5] == kCmdBankDump && msg[8] == kCountBankDump) {
             const int bankHint = msg[kBankHeaderBytes + 55] <= 3u ? int(msg[kBankHeaderBytes + 55]) : (bankCounter & 3);
             for (size_t i = 0; i < kBankPatchCount; ++i) {
                 Patch p;
@@ -388,6 +413,18 @@ bool parseSysexStream(const uint8_t* data, size_t len, std::vector<Patch>& outPa
             continue;
         }
 
+        // Official Studio Electronics 74-byte single-patch dump: F0 00 00 4D 02 00 00 00 01 <64B> F7.
+        if (msgLen == kSingleDumpBytes && msg[5] == kCmdBankDump && msg[8] == kCountSingleDump) {
+            Patch p;
+            const int bHint = msg[kBankHeaderBytes + 55] <= 3u ? int(msg[kBankHeaderBytes + 55]) : 0;
+            const int sHint = msg[7] <= 127u ? int(msg[7]) : 0;
+            if (!decodePatchRaw(msg + kBankHeaderBytes, kRawPatchBytes, p, bHint, sHint)) return false;
+            outPatches.push_back(std::move(p));
+            ++added;
+            continue;
+        }
+
+        // Legacy 74-byte single-patch variant (msg[5] == 0x01) accepted for interoperability.
         if (msgLen == kSingleDumpBytes && msg[5] == kCmdSingleDump) {
             Patch p;
             const int bHint = msg[6] <= 3u ? int(msg[6]) : 0;
@@ -398,6 +435,7 @@ bool parseSysexStream(const uint8_t* data, size_t len, std::vector<Patch>& outPa
             continue;
         }
 
+        // Compact 73-byte single-patch variant (msg[5] == 0x01) accepted for interoperability.
         if (msgLen == kSingleDumpAltBytes && msg[5] == kCmdSingleDump) {
             Patch p;
             const int sHint = msg[6] <= 127u ? int(msg[6]) : 0;
@@ -515,7 +553,7 @@ bool hasHardwareExportCaveats(const Patch& patch, std::string& outDetails) {
                     + ", written to byte 55 for ATC-X); ";
     }
     if (patch.get(ParamId::SemFilterMode) != 0) {
-        outDetails += "SEM BP/HP/Notch mode (stock 1996 ATC-1 SEM cartridge is LP only); ";
+        outDetails += "SEM BP/HP/Notch mode (BP written to byte 56 for ATC-X; stock 1996 ATC-1 SEM is LP only); ";
     }
     if (patch.get(ParamId::ExtInLevel) != 0) {
         outDetails += "EXT IN Level; ";
@@ -531,9 +569,6 @@ bool hasHardwareExportCaveats(const Patch& patch, std::string& outDetails) {
     }
     if (patch.get(ParamId::ModWheelDepth) < 0 || patch.get(ParamId::AftertouchDepth) < 0) {
         outDetails += "Negative Mod Wheel / Aftertouch polarity; ";
-    }
-    if (patch.get(ParamId::Lfo1KeySync) != 0 || patch.get(ParamId::Lfo2KeySync) != 0) {
-        outDetails += "LFO Key Sync; ";
     }
     if (outDetails.size() >= 2) {
         outDetails.resize(outDetails.size() - 2);

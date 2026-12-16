@@ -17,7 +17,9 @@ inline constexpr uint8_t kSeMfgId1 = 0x00u;
 inline constexpr uint8_t kSeMfgId2 = 0x4Du;
 inline constexpr uint8_t kAtcModelId = 0x02u;
 inline constexpr uint8_t kCmdBankDump = 0x00u;
-inline constexpr uint8_t kCmdSingleDump = 0x01u;
+inline constexpr uint8_t kCountBankDump = 0x00u;   // Byte 8 = 0x00 for 128-patch bank dump (8,202 bytes)
+inline constexpr uint8_t kCountSingleDump = 0x01u; // Byte 8 = 0x01 for official single-patch dump (74 bytes)
+inline constexpr uint8_t kCmdSingleDump = 0x01u;   // Legacy third-party single-patch variant (accepted on decode)
 
 inline constexpr size_t kRawPatchBytes = 64;
 inline constexpr size_t kBankPatchCount = 128;
@@ -48,7 +50,8 @@ bool decodePatchRaw(const uint8_t* raw64, size_t len, Patch& outPatch,
 // Mutates only the field bits for `id` inside `patch.raw`, leaving unknown/reserved bytes untouched.
 void applyParamToRaw(Patch& patch, ParamId id, int val);
 
-// Encodes `patch.raw` verbatim into a 74-byte single-patch SysEx message (F0 00 00 4D 02 01 ... F7).
+// Encodes `patch.raw` verbatim into the official 74-byte Studio Electronics single-patch dump
+// (F0 00 00 4D 02 00 00 00 01 <64 bytes> F7, verified against ATCX_BassAndBooty11.mid).
 std::vector<uint8_t> encodeSingleSysex(const Patch& patch, int bankIdx, int slotIdx);
 
 // Encodes 128 patches verbatim into an authentic 8,202-byte ATC-1 bank SysEx dump.

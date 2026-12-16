@@ -68,6 +68,7 @@ int main(int argc, char** argv) {
 
     // 1. Decode and re-encode all 4 official 01.28.1998 factory banks (512 patches) byte-for-byte.
     std::vector<uint8_t> bank1Raw;
+    std::array<Patch, kBankPatchCount> bank1Patches{};
     Patch bank1Patch7;
 
     for (int b = 1; b <= 4; ++b) {
@@ -86,9 +87,11 @@ int main(int argc, char** argv) {
         std::array<Patch, kBankPatchCount> arr{};
         for (size_t i = 0; i < kBankPatchCount; ++i) {
             arr[i] = decoded[i];
-            // Single-patch round-trip check
+            // Single-patch round-trip check using verified official 00 00 00 01 header.
             const auto single = encodeSingleSysex(arr[i], b - 1, int(i));
             check(single.size() == kSingleDumpBytes, "Single patch SysEx is 74 bytes");
+            check(single[5] == 0x00u && single[6] == 0x00u && single[7] == 0x00u && single[8] == 0x01u,
+                  "encodeSingleSysex emits official Studio Electronics 00 00 00 01 header");
             std::vector<Patch> singleDec;
             check(parseSysexStream(single.data(), single.size(), singleDec) && singleDec.size() == 1,
                   "Single patch SysEx parses cleanly");
@@ -98,13 +101,16 @@ int main(int argc, char** argv) {
         }
 
         const auto reencoded = encodeBankSysex(arr);
-        check(reencoded == bytes, "Re-encoded 8202-byte factory bank matches original byte-for-byte");
+        check(reencoded == bytes, "Re-encoded 8202-byte factory bank matches original byte-for-bit");
 
-        if (b == 1) bank1Patch7 = arr[6]; // 1-based #7 "Black Bubble"
+        if (b == 1) {
+            bank1Patches = arr;
+            bank1Patch7 = arr[6]; // 1-based #7 "Black Bubble"
+        }
     }
     check(totalPatches == 512, "All 512 official 1998 factory patches decoded and verified");
 
-    // 2. Verify golden test vector V1 (Bank 1 Patch #7 "Black Bubble" vs official ATCeditor-Classic).
+    // 2. Verify golden test vectors across official Studio Electronics ATCeditor patches & Bass & Booty single dump.
     check(bank1Patch7.name == "Black Bubble", "Bank 1 Patch #7 name matches 1996 manual sheet");
     check(bank1Patch7.get(ParamId::GlideTime) == 13, "V1 GlideTime == 13");
     check(bank1Patch7.get(ParamId::Lfo1Rate) == 20, "V1 Lfo1Rate == 20");
@@ -117,9 +123,69 @@ int main(int argc, char** argv) {
     check(bank1Patch7.get(ParamId::Env1Attack) == 47 && bank1Patch7.get(ParamId::Env1Decay) == 119 && bank1Patch7.get(ParamId::Env1Sustain) == 127,
           "V1 ENV1 ADS == 47/119/127");
     check(bank1Patch7.get(ParamId::Env1VelSens) == 107, "V1 ENV1 Vel == 107");
-    check(bank1Patch7.get(ParamId::ModWheelDest) == 14, "V1 ModWheelDest == XMOD (14)");
+    check(bank1Patch7.get(ParamId::Lfo2Dest) == 9, "V1 Lfo2Dest == O1 PW (9)");
+    check(bank1Patch7.get(ParamId::NotePriority) == 1, "V1 NotePriority == LAST (raw byte 41 == 0)");
+    check(bank1Patch7.get(ParamId::ModWheelDest) == 14, "V1 ModWheelDest == E1 A (14)");
     check(bank1Patch7.get(ParamId::AftertouchDest) == 11, "V1 AftertouchDest == LF1D (11)");
     check(bank1Patch7.get(ParamId::Env1Invert) == 1 && bank1Patch7.get(ParamId::Env3Invert) == 0, "V1 Invert == ENV1 only");
+
+    // Cross-verified unedited official ATCeditor patches in Bank 1 (#4, #8, #9, #11, #28, #52, #70).
+    check(bank1Patches[3].get(ParamId::Lfo1Dest) == 1 && bank1Patches[3].get(ParamId::XModDest) == 2
+          && bank1Patches[3].get(ParamId::ModWheelDest) == 5 && bank1Patches[3].get(ParamId::AftertouchDest) == 13,
+          "B1 #4 matches official ATCeditor vector (L1=FRE1, XMOD=VCF, MW=NOIS, AT=L2D)");
+    check(bank1Patches[7].get(ParamId::NotePriority) == 0 && bank1Patches[7].get(ParamId::Lfo2Dest) == 9
+          && bank1Patches[7].get(ParamId::ModWheelDest) == 11,
+          "B1 #8 matches official ATCeditor vector (PRIO=LOW[b41=1], L2=PWM1, MW=L1D)");
+    check(bank1Patches[8].get(ParamId::Lfo2Dest) == 9 && bank1Patches[8].get(ParamId::ModWheelDest) == 14
+          && bank1Patches[8].get(ParamId::NotePriority) == 1,
+          "B1 #9 matches official ATCeditor vector (L2=PWM1, MW=EA1, PRIO=LAST)");
+    check(bank1Patches[10].get(ParamId::Lfo2Dest) == 2 && bank1Patches[10].get(ParamId::Env3Dest) == 8
+          && bank1Patches[10].get(ParamId::AftertouchDest) == 6,
+          "B1 #11 matches official ATCeditor vector (L2=FRE2, E3=PWM1, AT=VCF)");
+    check(bank1Patches[27].get(ParamId::Lfo1Dest) == 7 && bank1Patches[27].get(ParamId::ModWheelDest) == 10,
+          "B1 #28 Sample & Hold Me matches (L1=VCF, MW=L1R)");
+    check(bank1Patches[69].get(ParamId::Lfo2Dest) == 3,
+          "B1 #70 matches official ATCeditor vector (L2=LEV1)");
+
+    // Official Studio Electronics single-patch dump vector (Patch #0 from ATCX_BassAndBooty11.mid).
+    {
+        static constexpr uint8_t kOfficialSingle[kSingleDumpBytes] = {
+            0xF0, 0x00, 0x00, 0x4D, 0x02, 0x00, 0x00, 0x00, 0x01,
+            0x03, 0x14, 0x00, 0x00, 0x00, 0x01, 0x05, 0x02, 0x00, 0x00, 0x08, 0x40, 0x35, 0x23, 0x31, 0x7D,
+            0x2D, 0x00, 0x00, 0x18, 0x06, 0x34, 0x04, 0x08, 0x3B, 0x00, 0x16, 0x01, 0x7F, 0x0E, 0x17, 0x00,
+            0x58, 0x00, 0x00, 0x26, 0x08, 0x00, 0x00, 0x77, 0x00, 0x01, 0x02, 0x04, 0x01, 0x00, 0x01, 0x0B,
+            0x0E, 0x06, 0x00, 0x52, 0x03, 0x00, 0x00, 0x00, 0x00, 0x70, 0x00, 0x5D, 0x01, 0x59, 0x00, 0x00,
+            0xF7
+        };
+        std::vector<Patch> bnbDec;
+        check(parseSysexStream(kOfficialSingle, sizeof(kOfficialSingle), bnbDec) && bnbDec.size() == 1,
+              "Official Studio Electronics ATCX_BassAndBooty11 single-patch SysEx parses cleanly");
+        if (bnbDec.size() == 1) {
+            const auto reenc = encodeSingleSysex(bnbDec[0], 0, 0);
+            check(reenc.size() == sizeof(kOfficialSingle)
+                  && std::memcmp(reenc.data(), kOfficialSingle, sizeof(kOfficialSingle)) == 0,
+                  "Official Studio Electronics single-patch SysEx re-encodes byte-for-byte identically");
+            check(bnbDec[0].get(ParamId::NotePriority) == 0, "Official single patch b41=1 decodes as LOW priority");
+            check(bnbDec[0].get(ParamId::Env3Dest) == 8, "Official single patch b36=8 decodes as ENV3->O1 PW");
+        }
+    }
+
+    // LFO Key Sync bit 4 decode/encode preserves Phase Invert bit 5, and ATC-X SEM BP (byte 56) decodes cleanly.
+    {
+        Patch p = makeInitPatch(1); // SEM
+        p.raw[3] = 0x27u; // dest=7 (VCF), keySync=0, phaseInvert(bit 5)=1
+        p.raw[56] = 1u;   // ATC-X SEM BP
+        Patch dec;
+        check(decodePatchRaw(p.raw.data(), kRawPatchBytes, dec, 1, 0), "Decode LFO phase/sync + SEM BP patch");
+        check(dec.get(ParamId::Lfo1Dest) == 7 && dec.get(ParamId::Lfo1KeySync) == 0, "Decode LFO1 dest=7, ks=0");
+        check(dec.get(ParamId::SemFilterMode) == 1, "Decode ATC-X SEM BP from byte 56 == 1");
+        dec.set(ParamId::Lfo1KeySync, 1);
+        check(dec.raw[3] == 0x37u, "Setting Lfo1KeySync sets bit 4 while preserving dest bits and phase bit 5");
+        dec.set(ParamId::NotePriority, 0);
+        check(dec.raw[41] == 1u, "Setting NotePriority=LOW encodes raw byte 41 = 1");
+        dec.set(ParamId::NotePriority, 1);
+        check(dec.raw[41] == 0u, "Setting NotePriority=LAST encodes raw byte 41 = 0");
+    }
 
     // 3. Single-parameter edit mutates ONLY its own byte/bit and preserves unknown/reserved bytes verbatim.
     {

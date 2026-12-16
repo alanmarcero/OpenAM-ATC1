@@ -2,6 +2,7 @@
  * Copyright (C) 2026 Alan Marcero (OpenAM-ATC1) */
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_devices/juce_audio_devices.h>
 
 #include "../src/PluginProcessor.h"
 #include "../src/PluginEditor.h"
@@ -737,11 +738,13 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                 pumpAudio(headless, 2, 256);
             }
 
-            // Live incoming single-patch MIDI SysEx updates UI & saved state!
+            // Live incoming official 00 00 00 01 single-patch MIDI SysEx updates UI & saved state!
             atc1::Patch liveSyx = atc1::makeInitPatch(3);
             liveSyx.set(atc1::ParamId::VcfCutoff, 117);
             liveSyx.set(atc1::ParamId::VcfResonance, 83);
             const auto syxVec = atc1::encodeSingleSysex(liveSyx, 3, 7);
+            check(syxVec[5] == 0x00u && syxVec[8] == 0x01u,
+                  "Live SysEx uses verified official Studio Electronics 00 00 00 01 single-patch header");
             juce::MidiBuffer syxIn;
             syxIn.addEvent(juce::MidiMessage::createSysExMessage(syxVec.data() + 1, static_cast<int>(syxVec.size() - 2)), 0);
             pumpAudio(headless, 2, 256, &syxIn);
@@ -749,7 +752,82 @@ void runAllUiInvariants(const juce::File& tempStorage) {
             check(syxSnap.paramValue(atc1::ParamId::VcfCutoff) == 117
                   && syxSnap.paramValue(atc1::ParamId::VcfResonance) == 83
                   && syxSnap.paramValue(atc1::ParamId::CartridgeType) == 3,
-                  "Live incoming MIDI SysEx reconciles into APVTS & UiSnapshot");
+                  "Live incoming official 00 00 00 01 MIDI SysEx reconciles into APVTS & UiSnapshot");
+
+#if JUCE_MAC
+            // Live macOS CoreMIDI virtual-endpoint SysEx loopback (74-byte single + 8,202-byte bank).
+            {
+                struct CoreMidiSink final : juce::MidiInputCallback {
+                    juce::SpinLock lock;
+                    std::vector<std::vector<uint8_t>> received;
+                    void handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& msg) override {
+                        if (!msg.isSysEx()) return;
+                        const juce::SpinLock::ScopedLockType g(lock);
+                        received.emplace_back(msg.getRawData(), msg.getRawData() + msg.getRawDataSize());
+                    }
+                } sink;
+
+                const juce::String devName = "OpenAM-ATC1-TestLoop-" + juce::String(juce::Time::currentTimeMillis() & 0xFFFF);
+                auto vIn = juce::MidiInput::createNewDevice(devName, &sink);
+                if (vIn != nullptr) {
+                    vIn->start();
+                    std::unique_ptr<juce::MidiOutput> vOut;
+                    for (int attempt = 0; attempt < 25 && vOut == nullptr; ++attempt) {
+                        for (const auto& info : juce::MidiOutput::getAvailableDevices()) {
+                            if (info.name == devName) {
+                                vOut = juce::MidiOutput::openDevice(info.identifier);
+                                break;
+                            }
+                        }
+                        if (vOut == nullptr) juce::Thread::sleep(20);
+                    }
+                    if (vOut != nullptr) {
+                        atc1::Patch cmPatch = atc1::makeInitPatch(1);
+                        cmPatch.set(atc1::ParamId::VcfCutoff, 91);
+                        cmPatch.set(atc1::ParamId::SemFilterMode, 1); // BP via byte 56
+                        const auto cmSingle = atc1::encodeSingleSysex(cmPatch, 1, 0);
+                        vOut->sendMessageNow(juce::MidiMessage(cmSingle.data(), static_cast<int>(cmSingle.size())));
+
+                        std::array<atc1::Patch, atc1::kBankPatchCount> cmBank{};
+                        for (auto& bp : cmBank) bp = atc1::makeInitPatch(0);
+                        cmBank[0] = cmPatch;
+                        const auto cmBankBytes = atc1::encodeBankSysex(cmBank);
+                        vOut->sendMessageNow(juce::MidiMessage(cmBankBytes.data(), static_cast<int>(cmBankBytes.size())));
+
+                        bool gotSingle = false;
+                        bool gotBank = false;
+                        std::vector<uint8_t> rxSingle;
+                        for (int wait = 0; wait < 75 && (!gotSingle || !gotBank); ++wait) {
+                            juce::Thread::sleep(20);
+                            const juce::SpinLock::ScopedLockType g(sink.lock);
+                            for (const auto& m : sink.received) {
+                                if (m.size() == cmSingle.size() && m == cmSingle) {
+                                    gotSingle = true;
+                                    rxSingle = m;
+                                }
+                                if (m.size() == cmBankBytes.size() && m == cmBankBytes) {
+                                    gotBank = true;
+                                }
+                            }
+                        }
+                        check(gotSingle && gotBank,
+                              "macOS CoreMIDI virtual loopback delivers 74B single + 8,202B bank SysEx bit-for-bit");
+                        if (gotSingle) {
+                            juce::MidiBuffer cmBuf;
+                            cmBuf.addEvent(juce::MidiMessage::createSysExMessage(
+                                rxSingle.data() + 1, static_cast<int>(rxSingle.size() - 2)), 0);
+                            pumpAudio(headless, 2, 256, &cmBuf);
+                            const auto cmSnap = headless.getUiSnapshot();
+                            check(cmSnap.paramValue(atc1::ParamId::VcfCutoff) == 91
+                                  && cmSnap.paramValue(atc1::ParamId::CartridgeType) == 1
+                                  && cmSnap.paramValue(atc1::ParamId::SemFilterMode) == 1,
+                                  "CoreMIDI loopback single-patch SysEx auditions cleanly in OpenAMAtc1Processor");
+                        }
+                    }
+                    vIn->stop();
+                }
+            }
+#endif
 
             // Native .atc1 preset save preserves ALL plugin extensions on User Bank reload!
             headless.uiSetParam(atc1::ParamId::CartridgeType, 1);

@@ -199,7 +199,6 @@ void OpenAMAtc1Processor::loadEmbeddedFactoryBanks() {
             patch.sourceBank = b;
             patch.sourceSlot = i;
             patch.set(atc1::ParamId::CartridgeType, b);
-            patch.set(atc1::ParamId::SemFilterMode, 0);
             patch.name = atc1::factoryPatchName(b, i);
             factoryBanks_[static_cast<size_t>(b)][static_cast<size_t>(i)] = patch;
         }
@@ -503,13 +502,20 @@ void OpenAMAtc1Processor::handleMidiMessage(const juce::MidiMessage& msg, bool b
     if (msg.isSysEx()) {
         const uint8_t* rawData = msg.getSysExData();
         const int rawSize = msg.getSysExDataSize();
-        // Single-patch ATC-1 SysEx inside F0..F7: 72-byte (9B header) or 71-byte (8B header) with 00 00 4D 02 01.
-        const bool isStdSingle = (rawSize == 72);
-        const bool isAltSingle = (rawSize == 71);
-        if ((isStdSingle || isAltSingle) && rawData[0] == 0x00 && rawData[1] == 0x00 && rawData[2] == 0x4D
-            && rawData[3] == atc1::kAtcModelId && rawData[4] == atc1::kCmdSingleDump) {
+        // Official 74-byte Studio Electronics single-patch dump inside F0..F7 (72 bytes):
+        // 00 00 4D 02 00 00 00 01 <64B>, plus legacy 00 00 4D 02 01 (72-byte or 71-byte).
+        const bool isMfgAtc = (rawSize == 72 || rawSize == 71)
+            && rawData[0] == 0x00 && rawData[1] == 0x00 && rawData[2] == 0x4D
+            && rawData[3] == atc1::kAtcModelId;
+        const bool isOfficialSingle = isMfgAtc && rawSize == 72
+            && rawData[4] == atc1::kCmdBankDump && rawData[7] == atc1::kCountSingleDump;
+        const bool isLegacySingle = isMfgAtc && rawData[4] == atc1::kCmdSingleDump;
+        if (isOfficialSingle || isLegacySingle) {
+            const bool isStdSingle = (rawSize == 72);
             const uint8_t* payload = rawData + (isStdSingle ? 8 : 7);
-            const int bHint = isStdSingle && rawData[5] <= 3u ? int(rawData[5]) : (payload[55] <= 3u ? int(payload[55]) : 0);
+            const int bHint = isOfficialSingle
+                ? (payload[55] <= 3u ? int(payload[55]) : 0)
+                : (isStdSingle && rawData[5] <= 3u ? int(rawData[5]) : (payload[55] <= 3u ? int(payload[55]) : 0));
             const int sHint = isStdSingle ? (rawData[6] <= 127u ? int(rawData[6]) : 0) : (rawData[5] <= 127u ? int(rawData[5]) : 0);
             atc1::Patch decoded;
             if (atc1::decodePatchRaw(payload, atc1::kRawPatchBytes, decoded, bHint, sHint, false)) {
