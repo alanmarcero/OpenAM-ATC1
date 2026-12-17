@@ -1,0 +1,128 @@
+BA AlwaysMoog
+BA Analog Saw
+BA Bass Sink
+BA Be A Freq
+BA CantGetMe
+BA DiRt
+BA Dragons
+BA Electro
+BA EZ 303
+BA Fat Soo
+BA Fawxer
+BA For Vintig
+BA ForkMySaw
+BA Game Time
+BA Gassy
+BA Get Sum
+BA Give MeSub
+BA HapyBouncr
+BA Hell Reser
+BA In Sync
+BA It Saws
+BA Jam On It
+BA Jaguar 64
+BA Kavinskii
+BA Kraftwerk
+BA Kut Krunch
+BA Log Sqr
+BA Lug Head
+BA Moog Res
+BA Needs Donk
+BA Nnnasty
+BA NULL
+BA Origins
+BA Paragon
+BA Passive!
+BA Patch This
+BA PPG Nation
+BA Quiet Fuzz
+BA Real Atari
+BA RunwayGldr
+BA Ruthless
+BA Timecp1983
+BA VoltagCtrl
+BA Zapper
+BA Zomboog
+BA Zyzz
+LD Always
+LD Andromeda
+LD AnxiousHrt
+LD Artificial
+LD Bacterium
+LD Beastly
+LD Brap
+LD Buzzsaw
+LD Cars
+LD Comeback
+LD Commodor64
+LD CorruptDsk
+LD DangerTV
+LD DepthCharg
+LD ElectrcAve
+LD EvolSquare
+LD Fahtisaw
+LD Famicom
+LD Famicom 2
+LD FreeUrMind
+LD FutureClub
+LD Glass City
+LD Gyruss
+LD Hello?
+LD Human Tone
+LD Ice Zone
+LD Ikarus
+LD JunonReakt
+LD Kalasik
+LD KillrPulse
+LD KrappySpkr
+LD NoNoiseOsc
+LD NrstyPulse
+LD Perfection
+LD PraxisPlse
+LD Quivering
+LD Sad Sack
+LD Savant
+LD StarEater
+LD Tanked
+LD TB303
+LD Traunce
+LD Universe
+LD Vortex
+LD Walken
+PLK AnalogSaw
+PLK Defender
+PLK Donking
+PLK MogsSeven
+PLK Orphius
+PLK Syncer
+PLK TakenAway
+PLK Usurp
+PLK Wrath
+BA 01A 1-01 Sub
+BA 01A 1-02 Sub
+BA 01A 1-03 Sub
+BA 01A 1-04 Sub
+BA 01A 1-05 Sub
+BA 01A 1-07 PWM
+BA 01A 1-08 Sub
+BA 01A 2-01 PWM
+BA 01A 2-02 Sub
+BA 01A 2-03 Uni
+BA 01A 2-07 Sub
+LD 01A 3-01 Uni
+LD 01A 3-03 Uni
+LD 01A 3-04 Uni
+BA 01A 3-05 Sub
+BA 01A 3-08 Uni
+LD 01A 5-03 Uni
+BA 01A 5-05 PWM
+LD 01A 5-06 Uni
+BA 01A 8-06 Uni
+BA 01A 8-07 Uni
+BA 01A 4-05 Pls
+BA 01A 8-01 Saw
+BA 01A 8-03 PWM
+BA 01A 8-04 Saw
+LD JP08 29 PWM
+LD JP08 30 Pls
+LD JP08 48 Uni

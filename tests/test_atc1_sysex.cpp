@@ -450,6 +450,46 @@ int main(int argc, char** argv) {
         check(!finished && parser.overflowed(), "MidiOutStreamParser overflow guard drops oversized SysEx safely");
     }
 
+    // 8. Verify bundled Alan M Bank A (.syx parses 128/128, preserves per-patch cartridges, 128-line names file).
+    {
+        const auto alanBytes = readBinary(presetDir + "/Alan_M_ATC1_Bank_A.syx");
+        check(alanBytes.size() == kBankDumpBytes, "Alan M Bank A file is exact 8202 bytes");
+        std::vector<Patch> alanPatches;
+        check(parseSysexStream(alanBytes.data(), alanBytes.size(), alanPatches)
+              && alanPatches.size() == kBankPatchCount,
+              "Alan M Bank A parses 128/128 valid patches");
+        if (alanPatches.size() == kBankPatchCount) {
+            std::array<Patch, kBankPatchCount> alanArr{};
+            std::array<int, 4> cartCounts{};
+            for (size_t i = 0; i < kBankPatchCount; ++i) {
+                alanArr[i] = alanPatches[i];
+                const int cart = alanPatches[i].get(ParamId::CartridgeType);
+                if (cart >= 0 && cart < 4) ++cartCounts[static_cast<size_t>(cart)];
+            }
+            check(encodeBankSysex(alanArr) == alanBytes, "Alan M Bank A re-encodes byte-for-byte");
+            check(cartCounts[0] == 76 && cartCounts[1] == 27 && cartCounts[2] == 25 && cartCounts[3] == 0
+                  && alanPatches[0].get(ParamId::CartridgeType) == 0
+                  && alanPatches[1].get(ParamId::CartridgeType) == 1
+                  && alanPatches[6].get(ParamId::CartridgeType) == 2,
+                  "Alan M Bank A preserves per-patch filter cartridges (76 MINI, 27 SEM, 25 303)");
+        }
+
+        std::ifstream namesStream(presetDir + "/Alan_M_ATC1_Bank_A_names.txt");
+        std::vector<std::string> alanNames;
+        std::string line;
+        while (std::getline(namesStream, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            alanNames.push_back(line);
+        }
+        bool allNonEmpty = true;
+        for (const auto& nm : alanNames) {
+            if (nm.empty()) allNonEmpty = false;
+        }
+        check(alanNames.size() == kBankPatchCount && allNonEmpty
+              && alanNames[0] == "BA AlwaysMoog" && alanNames[127] == "LD JP08 48 Uni",
+              "Alan_M_ATC1_Bank_A_names.txt has 128 non-empty patch names");
+    }
+
     std::printf("test_atc1_sysex: %s (%d failures, %d factory patches verified)\n",
                 gFails == 0 ? "PASSED" : "FAILED", gFails, totalPatches);
     return gFails == 0 ? 0 : 1;

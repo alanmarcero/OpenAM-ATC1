@@ -35,8 +35,11 @@ juce::String Atc1EditorDeck::bankPatchReadoutText(int activeBank, int activeSlot
     if (clampedBank < OpenAMAtc1Processor::kFactoryBankCount) {
         const int clampedSlot = std::clamp(activeSlot, 0, static_cast<int>(atc1::kBankPatchCount) - 1);
         const int num = clampedBank * static_cast<int>(atc1::kBankPatchCount) + clampedSlot + 1;
+        const char* tag = (clampedBank < OpenAMAtc1Processor::kCartridgeBankCount)
+            ? atc1::cartridgeShortLabel(clampedBank)
+            : "ALAN";
         return "B" + juce::String(clampedBank + 1) + ":" + juce::String(num).paddedLeft('0', 3)
-             + " " + juce::String(atc1::cartridgeShortLabel(clampedBank));
+             + " " + juce::String(tag);
     }
     const int clampedSlot = std::max(0, activeSlot);
     return "USR:" + juce::String(clampedSlot + 1).paddedLeft('0', 3);
@@ -478,7 +481,7 @@ void Atc1EditorDeck::paint(juce::Graphics& g,
                                           bankPatchBounds_.getWidth(), 13.0f),
                    juce::Justification::centred, false);
 
-        const int bpCartIdx = (snap.activeBank < OpenAMAtc1Processor::kFactoryBankCount)
+        const int bpCartIdx = (snap.activeBank < OpenAMAtc1Processor::kCartridgeBankCount)
             ? snap.activeBank
             : std::clamp(snap.paramValue(atc1::ParamId::CartridgeType), 0, 3);
         const auto bpAccent = cartridgeAccent(bpCartIdx);

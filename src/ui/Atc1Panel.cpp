@@ -38,6 +38,17 @@ std::string formatPatchLed3(int activeBank, int activeSlot) {
     return buf;
 }
 
+juce::String formatTopBankLabel(int activeBank) {
+    if (activeBank >= 0 && activeBank < OpenAMAtc1Processor::kCartridgeBankCount) {
+        return "BANK " + juce::String(activeBank + 1) + ": "
+             + juce::String(atc1::cartridgeShortLabel(activeBank));
+    }
+    if (activeBank == OpenAMAtc1Processor::kAlanBankIndex) {
+        return "ALAN M BANK A";
+    }
+    return "USER BANK";
+}
+
 // Clean 25-key 1:1 QWERTY piano map (C3..C5, MIDI 48..72). Explicitly excludes ','.
 struct QwertyEntry {
     int keyCode;
@@ -640,10 +651,8 @@ void Atc1Panel::paintTopBar(juce::Graphics& g) const {
     };
 
     // Bank selector pill with crisp vector dropdown chevron.
-    const juce::String bankShort = (snap_.activeBank < 4)
-        ? ("BANK " + juce::String(snap_.activeBank + 1) + ": " + juce::String(atc1::cartridgeShortLabel(snap_.activeBank)))
-        : "USER BANK";
-    const int topBankCart = (snap_.activeBank < OpenAMAtc1Processor::kFactoryBankCount)
+    const juce::String bankShort = formatTopBankLabel(snap_.activeBank);
+    const int topBankCart = (snap_.activeBank < OpenAMAtc1Processor::kCartridgeBankCount)
         ? snap_.activeBank
         : std::clamp(snap_.paramValue(atc1::ParamId::CartridgeType), 0, 3);
     drawBarBtn(bankBtnRect_, "", cartridgeAccent(topBankCart), false);
@@ -677,10 +686,11 @@ void Atc1Panel::paintTopBar(juce::Graphics& g) const {
     g.setColour(juce::Colour(0xff353b48));
     g.drawRoundedRectangle(patchBannerRect_, 3.5f, 1.0f);
 
-    const int dispNum = (snap_.activeBank < 4)
+    const bool isFactory = snap_.activeBank < OpenAMAtc1Processor::kFactoryBankCount;
+    const int dispNum = isFactory
         ? (snap_.activeBank * 128 + snap_.activeSlot + 1)
         : (snap_.activeSlot + 1);
-    const juce::String numPrefix = (snap_.activeBank < 4)
+    const juce::String numPrefix = isFactory
         ? ("[" + juce::String(snap_.activeBank + 1) + ":" + juce::String(dispNum).paddedLeft('0', 3) + "] ")
         : ("[U:" + juce::String(dispNum).paddedLeft('0', 3) + "] ");
     g.setColour(sectionColour(atc1::SectionId::Orange));
@@ -1184,7 +1194,7 @@ void Atc1Panel::openBankMenu() {
     juce::PopupMenu menu;
     for (int b = 0; b < OpenAMAtc1Processor::kTotalBanks; ++b) {
         const int count = processor_.getBankPatchCount(b);
-        const bool enabled = (b < 4) || (count > 0);
+        const bool enabled = (b < OpenAMAtc1Processor::kFactoryBankCount) || (count > 0);
         const juce::String label = processor_.getBankName(b) + " (" + juce::String(count) + ")";
         menu.addItem(b + 1, label, enabled, snap_.activeBank == b);
     }
@@ -1207,7 +1217,7 @@ void Atc1Panel::openPatchMenu(juce::Rectangle<float> logicalAnchor) {
         if (count <= 0) continue;
         juce::PopupMenu sub;
         for (int i = 0; i < count; ++i) {
-            const int num = (b < 4) ? (b * 128 + i + 1) : (i + 1);
+            const int num = (b < OpenAMAtc1Processor::kFactoryBankCount) ? (b * 128 + i + 1) : (i + 1);
             const juce::String label = juce::String(num).paddedLeft('0', 3) + "  " + processor_.getPatchName(b, i);
             const int itemId = (b << 16) | (i + 1);
             sub.addItem(itemId, label, true, snap_.activeBank == b && snap_.activeSlot == i);
@@ -1335,9 +1345,14 @@ void Atc1Panel::triggerExportDialog() {
 void Atc1Panel::triggerExportBankDialog() {
     const auto dir = processor_.getStorageFolder();
     dir.createDirectory();
-    const juce::String bankFileName = (snap_.activeBank == OpenAMAtc1Processor::kUserBankIndex)
-        ? "ATC1_User_Bank.syx"
-        : ("ATC1_Bank_" + juce::String(std::clamp(snap_.activeBank, 0, 3) + 1) + ".syx");
+    juce::String bankFileName = "ATC1_Bank_"
+        + juce::String(std::clamp(snap_.activeBank, 0, OpenAMAtc1Processor::kCartridgeBankCount - 1) + 1) + ".syx";
+    if (snap_.activeBank == OpenAMAtc1Processor::kAlanBankIndex) {
+        bankFileName = "Alan_M_ATC1_Bank_A.syx";
+    }
+    if (snap_.activeBank == OpenAMAtc1Processor::kUserBankIndex) {
+        bankFileName = "ATC1_User_Bank.syx";
+    }
     const auto suggested = dir.getChildFile(bankFileName);
 
     auto* fc = new juce::FileChooser(

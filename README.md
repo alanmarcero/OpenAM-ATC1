@@ -4,7 +4,7 @@
 
 ![OpenAM-ATC1 Expanded View](docs/screenshots/preview.png)
 
-**OpenAM-ATC1** is a cross-platform JUCE 8 monophonic analog synthesizer plugin (**Windows VST3 + Standalone `.exe`**, **macOS Universal `arm64;x86_64` VST3 / AU / Standalone `.app`**, and **Linux VST3 / LV2 / Standalone**) modeling the **Black Classic Studio Electronics ATC-1 ("Analog Tone Chameleon")**, complete with **all 4 switchable Studio Electronics filter cartridges (`MINI`, `S.E.M.`, `303`, `2600`)**, **all 512 official `01.28.1998` factory presets pre-bundled**, an integrated **49-key Keyboard & Pitch/Mod Wheel deck**, and a **collapsible 71-parameter ATC-1-styled Full Parameter Editor**.
+**OpenAM-ATC1** is a cross-platform JUCE 8 monophonic analog synthesizer plugin (**Windows VST3 + Standalone `.exe`**, **macOS Universal `arm64;x86_64` VST3 / AU / Standalone `.app`**, and **Linux VST3 / LV2 / Standalone**) modeling the **Black Classic Studio Electronics ATC-1 ("Analog Tone Chameleon")**, complete with **all 4 switchable Studio Electronics filter cartridges (`MINI`, `S.E.M.`, `303`, `2600`)**, **5 bundled read-only banks (640 presets: all 512 official `01.28.1998` factory presets plus 128 in `Alan M Bank A`)**, an integrated **49-key Keyboard & Pitch/Mod Wheel deck**, and a **collapsible 71-parameter ATC-1-styled Full Parameter Editor**.
 
 ---
 
@@ -22,8 +22,9 @@
   - Two software LFOs (0.1–50 Hz, 6 waveforms, Key Sync, 12 targets) plus **LFO 2 MIDI Clock Sync** across 8 host-tempo beat divisions.
   - **Auto-Glide** strictly overriding standard Glide when interval != 0, Monophonic Single/Multi Trigger (`m.trig`), Low/Last/High Note Priority (`nord`), authentic dual-target **`BEND PAGE`** (`OSC` 0–12 ST + `VCF` cutoff bend), and bipolar assignable **Mod Wheel (`CC 1`)** + **Channel Aftertouch**.
   - `LM13600N` OTA VCA with shared 2nd-order `4.7 Hz` output AC-coupling HPF, calibrated to stay strictly `<= 0.0 dBFS` across all 512 factory presets.
-- **Pre-Bundled Official 1998 Factory Presets + Runtime SysEx/SMF Import & Export:**
+- **Pre-Bundled Preset Banks (5 Banks / 640 Slots) + Runtime SysEx/SMF Import & Export:**
   - Embeds all **512 factory patches** (4 banks of 128: `Bank 1 MINI`, `Bank 2 SEM`, `Bank 3 303`, `Bank 4 2600`) from Studio Electronics' official `01.28.1998` archive (`studioelectronics.com`) with byte-for-byte lossless SysEx (`F0 00 00 4D ... F7`) round-trip preservation.
+  - Embeds **`Alan M Bank A`** (`Bank 5`, 128 monophonic patches: 100 Moog Phatty Rev1 + 25 SH-01A + 3 JP-08) with per-patch filter cartridge selection (`76` `MINI`, `27` `S.E.M.`, `25` `303`) and titles from `presets/Alan_M_ATC1_Bank_A_names.txt` (see [presets/README.md](presets/README.md)).
   - Runtime import of `.atc1`, `.syx`, `.mid` (SMF), and `.zip` archives plus native `.atc1` User Bank saving and authentic single/bank `.syx` export (with explicit notice whenever plugin-only extensions like SEM BP/HP/NOTCH or EXT IN GATE are active).
 - **4-Deck Cohesive Hardware UI:**
   - **Deck 1:** Photo-measured 2U Black Classic ATC-1 faceplate with all 50 domed pastel membrane switches, central 3-character red 7-segment LED, and fluted plain-cap optical rotary encoder (`Hold EXIT/BANK` + encoder jumps banks; `Hold SAVE + EXIT/BANK` dumps the current bank; `Hold SAVE + WAVE 1/2` dumps the current patch).
@@ -101,5 +102,6 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DOPENAM_ATC1_TRADEMARK_FREE=ON
 ## Credits & Licenses
 
 - **Code:** Mozilla Public License 2.0 ([LICENSE](LICENSE)), Copyright (C) 2026 Alan Marcero.
-- **Factory Presets:** Official `01.28.1998` Studio Electronics ATC-1 factory reset banks bundled unmodified from `studioelectronics.com` (SHA-256 checksums documented in [docs/SYSEX.md](docs/SYSEX.md)).
+- **Factory Presets:** Official `01.28.1998` Studio Electronics ATC-1 factory reset banks bundled unmodified from `studioelectronics.com` (SHA-256 checksums documented in [presets/README.md](presets/README.md) and [docs/SYSEX.md](docs/SYSEX.md)).
+- **Alan M Bank A:** 128 monophonic patches by Alan Marcero, bundled alongside the repository under MPL-2.0 (see [presets/README.md](presets/README.md)).
 - **Embedded Fonts (SIL OFL 1.1):** Archivo Condensed/SemiCondensed Bold (`fonts/OFL-Archivo.txt`), Jost SemiBold (`fonts/OFL-Jost.txt`), and JetBrains Mono Medium (`fonts/OFL-JetBrainsMono.txt`).

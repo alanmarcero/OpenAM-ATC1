@@ -125,7 +125,9 @@ if(OPENAMATC1_BUILD_PLUGIN)
         presets/atc1_factory_1998_bank1.syx
         presets/atc1_factory_1998_bank2.syx
         presets/atc1_factory_1998_bank3.syx
-        presets/atc1_factory_1998_bank4.syx)
+        presets/atc1_factory_1998_bank4.syx
+        presets/Alan_M_ATC1_Bank_A.syx
+        presets/Alan_M_ATC1_Bank_A_names.txt)
     set_target_properties(OpenAMATC1Data PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
     set(OPENAMATC1_PLUGIN_SOURCES

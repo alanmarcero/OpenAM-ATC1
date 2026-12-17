@@ -19,6 +19,7 @@ constexpr const char* kBankDisplayNamesAuth[OpenAMAtc1Processor::kTotalBanks] = 
     "Bank 2: SEM (129-256)",
     "Bank 3: 303 (257-384)",
     "Bank 4: 2600 (385-512)",
+    "Bank 5: Alan M Bank A (513-640)",
     "User Bank"
 };
 
@@ -27,8 +28,20 @@ constexpr const char* kBankDisplayNamesFree[OpenAMAtc1Processor::kTotalBanks] = 
     "Bank 2: 12dB SVF (129-256)",
     "Bank 3: 24dB Diode (257-384)",
     "Bank 4: 24dB 4-Pole (385-512)",
+    "Bank 5: Alan M Bank A (513-640)",
     "User Bank"
 };
+
+std::array<std::string, atc1::kBankPatchCount> parsePatchNameLines(const char* data, int size) {
+    std::array<std::string, atc1::kBankPatchCount> names{};
+    if (data == nullptr || size <= 0) return names;
+    const auto lines = juce::StringArray::fromLines(juce::String::fromUTF8(data, size));
+    const size_t count = std::min(static_cast<size_t>(lines.size()), atc1::kBankPatchCount);
+    for (size_t i = 0; i < count; ++i) {
+        names[i] = lines[static_cast<int>(i)].trim().toStdString();
+    }
+    return names;
+}
 
 bool loadNativePresetXml(const juce::String& xmlText, const juce::String& fallbackName, atc1::Patch& outPatch) {
     auto xml = juce::XmlDocument::parse(xmlText);
@@ -177,15 +190,21 @@ void OpenAMAtc1Processor::loadEmbeddedFactoryBanks() {
     struct BankBlob {
         const char* data;
         int size;
+        const char* namesData;
+        int namesSize;
     };
     const BankBlob blobs[kFactoryBankCount] = {
-        { BinaryData::atc1_factory_1998_bank1_syx, BinaryData::atc1_factory_1998_bank1_syxSize },
-        { BinaryData::atc1_factory_1998_bank2_syx, BinaryData::atc1_factory_1998_bank2_syxSize },
-        { BinaryData::atc1_factory_1998_bank3_syx, BinaryData::atc1_factory_1998_bank3_syxSize },
-        { BinaryData::atc1_factory_1998_bank4_syx, BinaryData::atc1_factory_1998_bank4_syxSize }
+        { BinaryData::atc1_factory_1998_bank1_syx, BinaryData::atc1_factory_1998_bank1_syxSize, nullptr, 0 },
+        { BinaryData::atc1_factory_1998_bank2_syx, BinaryData::atc1_factory_1998_bank2_syxSize, nullptr, 0 },
+        { BinaryData::atc1_factory_1998_bank3_syx, BinaryData::atc1_factory_1998_bank3_syxSize, nullptr, 0 },
+        { BinaryData::atc1_factory_1998_bank4_syx, BinaryData::atc1_factory_1998_bank4_syxSize, nullptr, 0 },
+        { BinaryData::Alan_M_ATC1_Bank_A_syx, BinaryData::Alan_M_ATC1_Bank_A_syxSize,
+          BinaryData::Alan_M_ATC1_Bank_A_names_txt, BinaryData::Alan_M_ATC1_Bank_A_names_txtSize }
     };
 
     for (int b = 0; b < kFactoryBankCount; ++b) {
+        const int fallbackCart = (b < kCartridgeBankCount) ? b : 0;
+        const auto customNames = parsePatchNameLines(blobs[b].namesData, blobs[b].namesSize);
         std::vector<atc1::Patch> parsed;
         atc1::parseSysexStream(
             reinterpret_cast<const uint8_t*>(blobs[b].data),
@@ -193,16 +212,20 @@ void OpenAMAtc1Processor::loadEmbeddedFactoryBanks() {
             parsed);
 
         for (int i = 0; i < static_cast<int>(atc1::kBankPatchCount); ++i) {
-            atc1::Patch patch = (static_cast<size_t>(i) < parsed.size())
-                ? parsed[static_cast<size_t>(i)]
-                : atc1::makeInitPatch(b);
+            const size_t slot = static_cast<size_t>(i);
+            atc1::Patch patch = (slot < parsed.size())
+                ? parsed[slot]
+                : atc1::makeInitPatch(fallbackCart);
             patch.sourceBank = b;
             patch.sourceSlot = i;
-            if (static_cast<size_t>(i) < parsed.size() && patch.raw[55] > 3u) {
-                patch.params[static_cast<size_t>(atc1::ParamId::CartridgeType)] = b;
+            if (slot < parsed.size() && patch.raw[55] > 3u) {
+                patch.params[static_cast<size_t>(atc1::ParamId::CartridgeType)] = fallbackCart;
             }
-            patch.name = atc1::factoryPatchName(b, i);
-            factoryBanks_[static_cast<size_t>(b)][static_cast<size_t>(i)] = patch;
+            patch.name = (b < kCartridgeBankCount) ? atc1::factoryPatchName(b, i) : customNames[slot];
+            if (patch.name.empty()) {
+                patch.name = "Alan M #" + std::to_string(i + 1);
+            }
+            factoryBanks_[static_cast<size_t>(b)][slot] = patch;
         }
     }
 }
@@ -1371,7 +1394,7 @@ void OpenAMAtc1Processor::uiStepEncoder(int deltaSteps) {
         return;
     }
 
-    // When EXIT/BANK pad is active (normal play mode), encoder steps programs 001..512.
+    // When EXIT/BANK pad is active (normal play mode), encoder steps programs 001..640.
     if (selectedPad_.load(std::memory_order_relaxed) == atc1::PadExitBank) {
         uiStepProgram(deltaSteps);
         return;
@@ -1739,7 +1762,7 @@ void OpenAMAtc1Processor::getStateInformation(juce::MemoryBlock& destData) {
         reconcilePendingAudioChangesLocked();
         flushDirtyApvtsToPatch();
 
-        root.setProperty("version", 1, nullptr);
+        root.setProperty("version", 2, nullptr);
         root.setProperty("activeBank", activeBank_.load(std::memory_order_relaxed), nullptr);
         root.setProperty("activeSlot", activeSlot_.load(std::memory_order_relaxed), nullptr);
         root.setProperty("editorExpanded", editorExpanded_.load(std::memory_order_relaxed), nullptr);
@@ -1804,7 +1827,11 @@ void OpenAMAtc1Processor::setStateInformation(const void* data, int sizeInBytes)
     discardPendingAudioChangesLocked();
     reconcilingApvts_.store(true, std::memory_order_release);
 
-    activeBank_.store(std::clamp(static_cast<int>(root.getProperty("activeBank", 0)), 0, kTotalBanks - 1),
+    // v1 states stored User Bank at index 4 before Alan M Bank A was inserted there.
+    const int stateVersion = static_cast<int>(root.getProperty("version", 1));
+    const int savedBank = static_cast<int>(root.getProperty("activeBank", 0));
+    const int mappedBank = (stateVersion < 2 && savedBank == kAlanBankIndex) ? kUserBankIndex : savedBank;
+    activeBank_.store(std::clamp(mappedBank, 0, kTotalBanks - 1),
                       std::memory_order_relaxed);
     activeSlot_.store(std::max(0, static_cast<int>(root.getProperty("activeSlot", 0))),
                       std::memory_order_relaxed);

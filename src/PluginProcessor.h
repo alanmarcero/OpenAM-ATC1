@@ -18,9 +18,11 @@
 
 class OpenAMAtc1Processor final : public juce::AudioProcessor {
 public:
-    static constexpr int kFactoryBankCount = 4;
-    static constexpr int kUserBankIndex = 4;
-    static constexpr int kTotalBanks = 5;
+    static constexpr int kCartridgeBankCount = 4;
+    static constexpr int kAlanBankIndex = 4;
+    static constexpr int kFactoryBankCount = 5;
+    static constexpr int kUserBankIndex = 5;
+    static constexpr int kTotalBanks = 6;
     static constexpr int kScopePoints = 128;
 
     struct UiSnapshot {
@@ -276,7 +278,7 @@ private:
     mutable std::atomic<bool> reconcilingApvts_{ false };
     mutable juce::CriticalSection audioPendingReadMutex_;
 
-    // Immutable 4x128 embedded factory banks + user bank protected by bankMutex_ (UI/state thread only).
+    // Immutable 5x128 embedded factory banks + user bank protected by bankMutex_ (UI/state thread only).
     std::array<std::array<atc1::Patch, atc1::kBankPatchCount>, kFactoryBankCount> factoryBanks_{};
     mutable juce::CriticalSection bankMutex_;
     std::vector<atc1::Patch> userBank_;

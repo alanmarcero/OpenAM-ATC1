@@ -1286,31 +1286,60 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                 pumpAudio(fresh, 1, 256, &clkBuf);
                 check(!fresh.getUiSnapshot().midiLedLit, "0xF8 MIDI clock does not light MIDI LED");
 
-                // User Bank Program Change (CC 0=0, CC 32=4, PC 0).
+                // User Bank Program Change (CC 0=0, CC 32=5, PC 0).
                 const int uCount = fresh.getBankPatchCount(OpenAMAtc1Processor::kUserBankIndex);
                 if (uCount > 0) {
                     pumpAudio(fresh, 1, 256); // sync pendingUserBank_
                     juce::MidiBuffer uPc;
                     uPc.addEvent(juce::MidiMessage::controllerEvent(1, 0, 0), 0);
-                    uPc.addEvent(juce::MidiMessage::controllerEvent(1, 32, 4), 2);
+                    uPc.addEvent(juce::MidiMessage::controllerEvent(1, 32, OpenAMAtc1Processor::kUserBankIndex), 2);
                     uPc.addEvent(juce::MidiMessage::programChange(1, 0), 4);
                     pumpAudio(fresh, 1, 256, &uPc);
                     check(fresh.getUiSnapshot().activeBank == OpenAMAtc1Processor::kUserBankIndex,
-                          "Program Change with CC 32 = 4 addresses User Bank on audio thread");
+                          "Program Change with CC 32 = 5 addresses User Bank on audio thread");
                 }
 
-                // Lossless round-trip across ALL 512 individual embedded factory patches (load + flush + state raw64).
+                // Bundled Alan M Bank A (index 4): names, per-patch cartridges, rescan persistence, and CC 32 = 4 PC.
+                {
+                    fresh.reloadUserBank();
+                    check(fresh.getNumPrograms() == 640
+                          && fresh.getBankPatchCount(OpenAMAtc1Processor::kAlanBankIndex) == 128
+                          && fresh.getPatchName(OpenAMAtc1Processor::kAlanBankIndex, 0) == "BA AlwaysMoog"
+                          && fresh.getPatchName(OpenAMAtc1Processor::kAlanBankIndex, 127) == "LD JP08 48 Uni",
+                          "Alan M Bank A exposes 128 named patches and survives reloadUserBank");
+                    fresh.uiSelectProgram(OpenAMAtc1Processor::kAlanBankIndex, 0);
+                    const int c0 = fresh.getUiSnapshot().paramValue(atc1::ParamId::CartridgeType);
+                    fresh.uiSelectProgram(OpenAMAtc1Processor::kAlanBankIndex, 1);
+                    const int c1 = fresh.getUiSnapshot().paramValue(atc1::ParamId::CartridgeType);
+                    fresh.uiSelectProgram(OpenAMAtc1Processor::kAlanBankIndex, 6);
+                    const int c6 = fresh.getUiSnapshot().paramValue(atc1::ParamId::CartridgeType);
+                    check(c0 == 0 && c1 == 1 && c6 == 2,
+                          "Alan M Bank A honors per-patch filter cartridges (MINI, SEM, 303)");
+                    juce::MidiBuffer aPc;
+                    aPc.addEvent(juce::MidiMessage::controllerEvent(1, 0, 0), 0);
+                    aPc.addEvent(juce::MidiMessage::controllerEvent(1, 32, OpenAMAtc1Processor::kAlanBankIndex), 2);
+                    aPc.addEvent(juce::MidiMessage::programChange(1, 1), 4);
+                    pumpAudio(fresh, 1, 256, &aPc);
+                    const auto aSnap = fresh.getUiSnapshot();
+                    check(aSnap.activeBank == OpenAMAtc1Processor::kAlanBankIndex && aSnap.activeSlot == 1
+                          && aSnap.patchName == "BA Analog Saw"
+                          && aSnap.paramValue(atc1::ParamId::CartridgeType) == 1,
+                          "Program Change with CC 32 = 4 addresses Alan M Bank A with name and cartridge");
+                }
+
+                // Lossless round-trip across ALL 640 individual embedded bundled patches (load + flush + state raw64).
                 {
                     int losslessFails = 0;
                     int checkedCount = 0;
-                    const std::array<const char*, 4> bankFiles = {{
+                    const std::array<const char*, OpenAMAtc1Processor::kFactoryBankCount> bankFiles = {{
                         "presets/atc1_factory_1998_bank1.syx",
                         "presets/atc1_factory_1998_bank2.syx",
                         "presets/atc1_factory_1998_bank3.syx",
-                        "presets/atc1_factory_1998_bank4.syx"
+                        "presets/atc1_factory_1998_bank4.syx",
+                        "presets/Alan_M_ATC1_Bank_A.syx"
                     }};
                     const auto cwd = juce::File::getCurrentWorkingDirectory();
-                    for (int b = 0; b < 4; ++b) {
+                    for (int b = 0; b < OpenAMAtc1Processor::kFactoryBankCount; ++b) {
                         const auto f = cwd.getChildFile(bankFiles[size_t(b)]);
                         if (!f.existsAsFile()) continue;
                         juce::MemoryBlock origMb;
@@ -1335,8 +1364,8 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                             ++checkedCount;
                         }
                     }
-                    check(checkedCount == 512 && losslessFails == 0,
-                          "All 512 embedded factory patches survive load + flush + getStateInformation bit-for-bit");
+                    check(checkedCount == 640 && losslessFails == 0,
+                          "All 640 embedded bundled patches survive load + flush + getStateInformation bit-for-bit");
                 }
 
                 // UI CC TX, Hold SAVE + WAVE single-patch dump, 0xFA Start, MIDI learn guard, OS 2.x toggles & state.
