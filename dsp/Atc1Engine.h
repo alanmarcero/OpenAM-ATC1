@@ -231,6 +231,7 @@ private:
     double processOneSample(double extSample);
 
     double sampleRate_ = 48000.0;
+    double noiseSrScale_ = 1.0;
     std::array<int, kParamCount> params_{};
     FilterCartridgeBank filters_;
     ExpAdsr env1_;

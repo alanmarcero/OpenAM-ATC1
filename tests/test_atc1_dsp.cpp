@@ -566,6 +566,33 @@ int main(int argc, char** argv) {
         }
         const double g18Db = 20.0 * std::log10(std::sqrt(2.0 * e18 / c18));
         check(std::abs(g18Db) < 0.05, "4x half-band identity round-trip is flat within 0.05 dB at 18 kHz");
+
+        // Regression: white noise band-limited RMS stays consistent across 48 kHz vs 96 kHz
+        auto noiseLpRms = [](double sr) {
+            Atc1Engine eng;
+            eng.prepare(sr);
+            eng.setParam(ParamId::Mix1, 0);
+            eng.setParam(ParamId::Mix2, 0);
+            eng.setParam(ParamId::NoiseLevel, 100);
+            eng.setParam(ParamId::VcfCutoff, 127);
+            eng.setParam(ParamId::VcfResonance, 0);
+            eng.setParam(ParamId::Env2Attack, 0);
+            eng.setParam(ParamId::Env2Sustain, 127);
+            eng.noteOn(60, 127);
+            const int n = int(sr * 0.5);
+            std::vector<float> l(n), r(n);
+            eng.processBlock(l.data(), r.data(), nullptr, n, 1.0f);
+            const double g = 1.0 - std::exp(-2.0 * kPi * 6000.0 / sr);
+            double lp = 0.0, acc = 0.0;
+            for (int i = 0; i < n; ++i) {
+                lp += g * (double(l[i]) - lp);
+                if (i >= n / 4) acc += lp * lp;
+            }
+            return std::sqrt(acc / (n - n / 4));
+        };
+        const double nr48 = noiseLpRms(48000.0), nr96 = noiseLpRms(96000.0);
+        check(std::abs(20.0 * std::log10((nr96 + 1e-12) / (nr48 + 1e-12))) < 0.6,
+              "White noise band-limited RMS drifted between 48 kHz and 96 kHz");
     }
 
     std::printf("test_atc1_dsp: %s (%d failures)\n", gFails == 0 ? "PASSED" : "FAILED", gFails);

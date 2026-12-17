@@ -108,6 +108,7 @@ Atc1Engine::Atc1Engine() {
 
 void Atc1Engine::prepare(double sampleRate) {
     sampleRate_ = std::max(8000.0, sampleRate);
+    noiseSrScale_ = std::sqrt(sampleRate_ / 48000.0);
     filters_.setSampleRate(sampleRate_);
     env1_.setSampleRate(sampleRate_);
     env2_.setSampleRate(sampleRate_);
@@ -600,7 +601,7 @@ double Atc1Engine::processOneSample(double extSample) {
     noiseRng_ ^= noiseRng_ << 13;
     noiseRng_ ^= noiseRng_ >> 17;
     noiseRng_ ^= noiseRng_ << 5;
-    const double whiteNoise = double(int32_t(noiseRng_)) * (1.0 / 2147483648.0);
+    const double whiteNoise = double(int32_t(noiseRng_)) * (1.0 / 2147483648.0) * noiseSrScale_;
 
     // 8. Discrete Analog Mixer + External Input + pre-filter soft headroom overdrive.
     const double g1 = mixerChannelGain(double(params_[static_cast<size_t>(ParamId::Mix1)]) + mwO1Lvl + e3O1Lvl + lfoO1Lvl);

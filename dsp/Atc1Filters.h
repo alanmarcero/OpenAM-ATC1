@@ -22,6 +22,15 @@ struct HalfBand2x {
         for (int i = 0; i < 5; ++i) u0[i] = u1[i] = d0[i] = d1[i] = 0.0;
         dp = 0.0;
     }
+    void flush() noexcept {
+        for (int i = 0; i < 5; ++i) {
+            u0[i] = flushDenorm(u0[i]);
+            u1[i] = flushDenorm(u1[i]);
+            d0[i] = flushDenorm(d0[i]);
+            d1[i] = flushDenorm(d1[i]);
+        }
+        dp = flushDenorm(dp);
+    }
     static inline double ap4(double x, double* t, const double* a) noexcept {
         const double y0 = a[0] * (x - t[1]) + t[0];
         const double y1 = a[1] * (y0 - t[2]) + t[1];
@@ -44,6 +53,7 @@ struct HalfBand2x {
 struct Oversampler {
     HalfBand2x s1, s2;
     void reset() noexcept { s1.reset(); s2.reset(); }
+    void flush(int os) noexcept { s1.flush(); if (os == 4) s2.flush(); }
     template <typename Fn>
     inline double run(int os, double x, Fn&& fn) noexcept {
         if (os == 4) {
@@ -121,6 +131,7 @@ public:
             return step(xs + thermal, g, k);
         });
         for (int i = 0; i < 4; ++i) { s_[i] = flushDenorm(s_[i]); y_[i] = flushDenorm(y_[i]); }
+        resampler_.flush(os_);
         return out;
     }
 
@@ -253,6 +264,7 @@ public:
         const double out = resampler_.run(os_, input, [&](double xs) noexcept { return step(xs, g, damp, mode); });
         ic1_ = flushDenorm(ic1_);
         ic2_ = flushDenorm(ic2_);
+        resampler_.flush(os_);
         return out;
     }
 
@@ -362,6 +374,7 @@ public:
         });
         for (int i = 0; i < 4; ++i) { s_[i] = flushDenorm(s_[i]); y_[i] = flushDenorm(y_[i]); }
         hpOutPrev_ = flushDenorm(hpOutPrev_);
+        resampler_.flush(os_);
         return out;
     }
 
@@ -515,6 +528,7 @@ public:
         });
         for (int i = 0; i < 4; ++i) { s_[i] = flushDenorm(s_[i]); y_[i] = flushDenorm(y_[i]); }
         tiltLp_ = flushDenorm(tiltLp_);
+        resampler_.flush(os_);
         return out;
     }
 
