@@ -727,7 +727,7 @@ public:
 
     static double resToK(double res0to127) {
         const double r = std::clamp(res0to127 / 127.0, 0.0, 1.0);
-        // estimate: ARP 4072 convex taper (1.45, k_max=4.40) crossing k_osc=3.709 near Res=113.
+        // estimate: ARP 4072 convex taper (1.45, k_max=4.40) crossing k_osc=3.711 (4/1.078) near Res=113.
         return std::pow(r, 1.45) * 4.40;
     }
 

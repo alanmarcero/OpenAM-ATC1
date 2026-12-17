@@ -169,7 +169,7 @@ int main(int argc, char** argv) {
         const double bass2600Res90 = measureToneGain(3, 0, 1200.0, 150.0, 90.0);
         check(bass2600Res90 < bass2600Res0 * 0.45, "2600 drops passband gain authentically under resonance");
 
-        // 2d. Pitch-tracking self-oscillation above Res ~100 on MINI, 303, 2600 vs threshold on SEM.
+        // 2d. Pitch-tracking self-oscillation above threshold: MINI (~100), 2600 (~113), 303 (~116); SEM at threshold.
         auto measureSelfOsc = [&](int cart, double fcHz, double res, double& outHz) {
             FilterCartridgeBank bank;
             bank.setSampleRate(sr);
@@ -423,10 +423,20 @@ int main(int argc, char** argv) {
                 ph.set(ParamId::PatchVolume, 127);
                 check(checkEnginePeak(ph, 48), "Hot resonant Mix1=Mix2=127 stays finite, audible, and <= 0.0 dBFS");
             }
+
+            // ARP 4072 Q17 shared-bus common-mode H2 is stronger at LF (I_0*R2 ~ V_T) than HF (I_0*R2 >> V_T).
+            auto h2DbFor = [&](double fcHz, double toneHz) {
+                const auto b = renderTone(3, 0, fcHz, toneHz, 0.0, 0.40, 24000);
+                const double h1 = std::max(1e-9, dftMag(b, sr, toneHz, 12000));
+                return 20.0 * std::log10(std::max(1e-12, dftMag(b, sr, toneHz * 2.0, 12000)) / h1);
+            };
+            const double arpH2Lo = h2DbFor(440.0, 220.0);
+            const double arpH2Hi = h2DbFor(10000.0, 5000.0);
+            check(arpH2Lo > arpH2Hi + 12.0, "2600 Q17 shared-bus H2 is distinctly stronger at LF than HF");
         }
     }
 
-    // 3. 303 CC 119 Accent Macro boost produces measurable cutoff brightness and amplitude punch.
+    // 3. 303 CC 119 Accent Macro: punch, decay clamp toward ~200 ms, leaky "wow" accumulation/reset, and MINI isolation.
     {
         auto render303 = [](int accent) {
             Atc1Engine eng;
@@ -445,6 +455,65 @@ int main(int argc, char** argv) {
         const double rms0 = render303(0);
         const double rms127 = render303(127);
         check(rms127 > rms0 * 1.15, "303 Accent Macro (CC 119) boosts punch and sweep energy");
+
+        auto tailCutoff = [](int accent) {
+            Atc1Engine eng;
+            eng.prepare(48000.0);
+            Patch p = makeInitPatch(2);
+            p.set(ParamId::VcfCutoff, 28);
+            p.set(ParamId::Env1Attack, 0);
+            p.set(ParamId::Env1Decay, 80);
+            p.set(ParamId::Env1Sustain, 0);
+            p.set(ParamId::Env1Amount, 100);
+            p.set(ParamId::Accent303, accent);
+            eng.loadPatch(p, true);
+            eng.noteOn(40, 127);
+            std::vector<float> l(7200), r(7200); // 150 ms (mid-decay: 0.186 s clamped vs 2.07 s raw)
+            eng.processBlock(l.data(), r.data(), nullptr, 7200, 1.0f);
+            return eng.lastCutoffHz();
+        };
+        check(tailCutoff(127) < tailCutoff(0) * 0.50, "303 Accent clamps long ENV 1 decay toward ~200 ms");
+
+        Atc1Engine wowEng;
+        wowEng.prepare(48000.0);
+        Patch pw = makeInitPatch(2);
+        pw.set(ParamId::VcfCutoff, 36);
+        pw.set(ParamId::VcfResonance, 100);
+        pw.set(ParamId::Env1Attack, 0);
+        pw.set(ParamId::Env1Decay, 20);
+        pw.set(ParamId::Env1Sustain, 0);
+        pw.set(ParamId::Env1Amount, 60);
+        pw.set(ParamId::Accent303, 127);
+        std::vector<float> wl(3360), wr(3360);
+        wowEng.loadPatch(pw, true);
+        wowEng.noteOn(40, 127);
+        wowEng.processBlock(wl.data(), wr.data(), nullptr, 256, 1.0f);
+        const double fcNote1 = wowEng.lastCutoffHz();
+        wowEng.processBlock(wl.data(), wr.data(), nullptr, 3360, 1.0f);
+        wowEng.noteOff(40);
+        wowEng.noteOn(40, 127);
+        wowEng.processBlock(wl.data(), wr.data(), nullptr, 256, 1.0f);
+        const double fcNote2 = wowEng.lastCutoffHz();
+        wowEng.noteOff(40);
+        wowEng.loadPatch(pw, true);
+        wowEng.noteOn(40, 127);
+        wowEng.processBlock(wl.data(), wr.data(), nullptr, 256, 1.0f);
+        const double fcReset = wowEng.lastCutoffHz();
+        check(fcNote2 > fcNote1 * 1.05 && std::abs(fcReset - fcNote1) < 0.5,
+              "303 Accent leaky-capacitor wow accumulates on rapid notes and clears on reset");
+
+        auto renderMini = [](int accent) {
+            Atc1Engine eng;
+            eng.prepare(48000.0);
+            Patch p = makeInitPatch(0);
+            p.set(ParamId::Accent303, accent);
+            eng.loadPatch(p, true);
+            eng.noteOn(48, 110);
+            std::vector<float> l(512), r(512);
+            eng.processBlock(l.data(), r.data(), nullptr, 512, 1.0f);
+            return l;
+        };
+        check(renderMini(0) == renderMini(127), "CC 119 Accent is an exact no-op on non-303 cartridges");
     }
 
     // 4. Auto-Glide strictly overrides standard Glide when AutoGlideInterval != 0.
@@ -781,6 +850,62 @@ int main(int argc, char** argv) {
         }
         const double aliasDb = 20.0 * std::log10((std::hypot(ca, sa) + 1e-15) / std::hypot(cf, sf));
         check(aliasDb < -60.0, "MINI 4x oversampled 13 kHz drive 3rd-harmonic alias stays below -60 dB");
+
+        // Regression: shared FilterCartridgeBank::processOversampled suppresses mixer/VCA and X-Mod -> VCF foldback.
+        {
+            constexpr double kFs = 44100.0;
+            FilterCartridgeBank bank;
+            bank.setSampleRate(kFs);
+            bank.setCartridge(1); // SEM
+            bank.reset();
+            auto preSat = [](double xs) noexcept { return 2.8 * (fastTanh(xs * (1.05 / 2.8) + 0.015) - 0.0149988751); };
+            auto postSat = [](double yf) noexcept {
+                const double v = 1.35 * fastTanh(yf * (1.0 / 1.35));
+                return 0.94 * fastTanh(v * (1.0 / 0.94));
+            };
+            std::vector<float> vcaBuf(16384 + 2048), xmodBuf(16384 + 2048);
+            for (size_t i = 0; i < vcaBuf.size(); ++i) {
+                const double x = 2.0 * std::sin(2.0 * kPi * 13000.0 * double(i) / kFs);
+                vcaBuf[i] = float(bank.processOversampled(
+                    x, 0.0, false, 0.0, SemSvfCartridge::LP, 0.0,
+                    preSat, [](double) noexcept { return 25000.0; }, postSat));
+            }
+            const double vcaAliasDb = 20.0 * std::log10(
+                std::max(1e-12, dftMag(vcaBuf, kFs, 5100.0, 2048))
+                / std::max(1e-9, dftMag(vcaBuf, kFs, 13000.0, 2048)));
+            check(vcaAliasDb < -55.0, "Oversampled mixer/VCA rejects 13 kHz 3rd-harmonic alias (< -55 dB)");
+
+            bank.reset();
+            for (size_t i = 0; i < xmodBuf.size(); ++i) {
+                const double car = 0.5 * std::sin(2.0 * kPi * 5000.0 * double(i) / kFs);
+                const double mod = std::sin(2.0 * kPi * 13000.0 * double(i) / kFs);
+                xmodBuf[i] = float(bank.processOversampled(
+                    car, mod, true, 24.0, SemSvfCartridge::LP, 0.0,
+                    [](double xs) noexcept { return xs; },
+                    [](double ms) noexcept { return cutoffParamToHz(92.0 + ms * 48.0); },
+                    [](double yf) noexcept { return yf; }));
+            }
+            // At 1x SR, fc + 2*fm = 31 kHz folds to 13.1 kHz; 4x oversampling removes it in the half-band stopband.
+            const double xmodAliasDb = 20.0 * std::log10(
+                std::max(1e-12, dftMag(xmodBuf, kFs, 13100.0, 2048))
+                / std::max(1e-9, dftMag(xmodBuf, kFs, 5000.0, 2048)));
+            check(xmodAliasDb < -50.0, "Oversampled X-Mod -> VCF rejects 31 kHz -> 13.1 kHz foldback (< -50 dB)");
+            // Toggling X-Mod -> VCF off resets xmodResampler_ so re-enabling with zero input yields exact 0.0.
+            bank.processOversampled(
+                0.0, 99.0, false, 0.0, SemSvfCartridge::LP, 0.0,
+                [](double xs) noexcept { return xs; },
+                [](double) noexcept { return 1000.0; },
+                [](double yf) noexcept { return yf; });
+            double maxLeakedMs = 0.0;
+            bank.processOversampled(
+                0.0, 0.0, true, 0.0, SemSvfCartridge::LP, 0.0,
+                [](double xs) noexcept { return xs; },
+                [&](double ms) noexcept { maxLeakedMs = std::max(maxLeakedMs, std::abs(ms)); return 1000.0; },
+                [](double yf) noexcept { return yf; });
+            std::printf("  Alias rejection: mixer/VCA=%.1f dB, X-Mod->VCF=%.1f dB, xmodResetLeak=%.1e\n",
+                        vcaAliasDb, xmodAliasDb, maxLeakedMs);
+            check(maxLeakedMs == 0.0, "Disabling X-Mod -> VCF resets modulator resampler cleanly");
+        }
 
         Oversampler osChk;
         double e18 = 0.0;
