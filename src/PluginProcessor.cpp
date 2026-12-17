@@ -216,6 +216,11 @@ void OpenAMAtc1Processor::prepareToPlay(double sampleRate, int samplesPerBlock) 
 
 void OpenAMAtc1Processor::releaseResources() {}
 
+void OpenAMAtc1Processor::reset() {
+    engine_.prepare(sampleRate_);
+    syncEffectiveParamsToEngine();
+}
+
 bool OpenAMAtc1Processor::isBusesLayoutSupported(const BusesLayout& layouts) const {
     if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo()) {
         return false;
