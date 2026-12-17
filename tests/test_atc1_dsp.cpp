@@ -593,6 +593,55 @@ int main(int argc, char** argv) {
         const double nr48 = noiseLpRms(48000.0), nr96 = noiseLpRms(96000.0);
         check(std::abs(20.0 * std::log10((nr96 + 1e-12) / (nr48 + 1e-12))) < 0.6,
               "White noise band-limited RMS drifted between 48 kHz and 96 kHz");
+
+        // Regression: hard sync suppresses aliasing spike at semi=+19 (~3x ratio) for saw & pulse
+        auto syncAsrDb = [](bool isPulse) {
+            constexpr int kN = 16384, kWarm = 2048;
+            constexpr double sr = 48000.0;
+            Atc1Engine eng; eng.prepare(sr);
+            eng.setParam(ParamId::Mix1, 0); eng.setParam(ParamId::Mix2, 100);
+            eng.setParam(ParamId::Osc1Saw, 1);
+            eng.setParam(ParamId::Osc2Saw, isPulse ? 0 : 1);
+            eng.setParam(ParamId::Osc2Pul, isPulse ? 1 : 0);
+            eng.setParam(ParamId::Osc2Tri, 0); eng.setParam(ParamId::Osc2Pw, 60);
+            eng.setParam(ParamId::Osc2Mode, 1); eng.setParam(ParamId::Osc2Freq, 19);
+            eng.setParam(ParamId::VcfCutoff, 127); eng.setParam(ParamId::VcfResonance, 0);
+            eng.setParam(ParamId::Env2Attack, 0); eng.setParam(ParamId::Env2Sustain, 127);
+            eng.noteOn(81, 100);
+            std::vector<float> l(kWarm + kN), r(kWarm + kN);
+            eng.processBlock(l.data(), r.data(), nullptr, kWarm + kN, 1.0f);
+            std::vector<double> re(kN), im(kN, 0.0);
+            for (int i = 0; i < kN; ++i)
+                re[i] = double(l[kWarm + i]) * 0.5 * (1.0 - std::cos(2.0 * kPi * i / (kN - 1)));
+            for (int i = 1, j = 0; i < kN; ++i) {
+                int bit = kN >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit;
+                if (i < j) std::swap(re[i], re[j]);
+            }
+            for (int len = 2; len <= kN; len <<= 1) {
+                const double ang = -2.0 * kPi / len, wr = std::cos(ang), wi = std::sin(ang);
+                for (int i = 0; i < kN; i += len) {
+                    double ur = 1.0, ui = 0.0;
+                    for (int j = 0; j < len / 2; ++j) {
+                        const double vr = re[i + j + len / 2] * ur - im[i + j + len / 2] * ui;
+                        const double vi = re[i + j + len / 2] * ui + im[i + j + len / 2] * ur;
+                        re[i + j + len / 2] = re[i + j] - vr; im[i + j + len / 2] = im[i + j] - vi;
+                        re[i + j] += vr; im[i + j] += vi;
+                        const double nr = ur * wr - ui * wi; ui = ur * wi + ui * wr; ur = nr;
+                    }
+                }
+            }
+            double sigP = 0.0, alP = 0.0;
+            for (int k = 1; k < kN / 2; ++k) {
+                const double f = k * sr / kN;
+                if (f < 200.0 || f > 20000.0) continue;
+                const double pwr = re[k] * re[k] + im[k] * im[k];
+                const double near = std::round(f / 880.0) * 880.0;
+                if (near >= 880.0 && std::abs(f - near) < 25.0) sigP += pwr; else alP += pwr;
+            }
+            return 10.0 * std::log10(alP / std::max(sigP, 1e-18));
+        };
+        check(syncAsrDb(false) < -33.0 && syncAsrDb(true) < -34.0,
+              "Hard-sync semi=+19 saw/pulse aliasing spike suppressed");
     }
 
     std::printf("test_atc1_dsp: %s (%d failures)\n", gFails == 0 ? "PASSED" : "FAILED", gFails);

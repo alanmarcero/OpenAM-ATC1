@@ -10,14 +10,17 @@ namespace atc1 {
 namespace {
 
 // 2nd-order PolyBLEP residual for anti-aliased sawtooth and variable-width pulse edges.
-double polyBlep(double t, double dt) {
+double polyBlep(double t, double dt, bool skipPost = false, double maxLook = 1.0) {
     if (dt <= 0.0) return 0.0;
     if (t < dt) {
+        if (skipPost) return 0.0;
         const double x = t / dt;
         return x + x - x * x - 1.0;
     }
     if (t > 1.0 - dt) {
-        const double x = (t - 1.0) / dt;
+        const double ahead = (1.0 - t) / dt;
+        if (ahead > maxLook) return 0.0;
+        const double x = -ahead;
         return x * x + x + x + 1.0;
     }
     return 0.0;
@@ -46,13 +49,16 @@ double generateVcoWaveNaive(double phase, double pw01, bool tri, bool saw, bool 
     return active <= 1 ? sum : sum * (1.0 / std::sqrt(double(active)));
 }
 
-double generateVcoWave(double phase, double inc, double pw01, bool tri, bool saw, bool pul) {
+double generateVcoWave(double phase, double inc, double pw01, bool tri, bool saw, bool pul,
+                       bool skipPostZero = false, double maxLook = 1.0) {
     double sum = 0.0;
     int active = 0;
 
     if (tri) {
         double rawTri = phase < 0.5 ? (4.0 * phase - 1.0) : (3.0 - 4.0 * phase);
-        rawTri += 8.0 * polyBlamp(phase, inc);
+        if (!skipPostZero || phase >= inc) {
+            rawTri += 8.0 * polyBlamp(phase, inc);
+        }
         double halfShifted = phase - 0.5;
         if (halfShifted < 0.0) halfShifted += 1.0;
         rawTri -= 8.0 * polyBlamp(halfShifted, inc);
@@ -61,16 +67,16 @@ double generateVcoWave(double phase, double inc, double pw01, bool tri, bool saw
     }
     if (saw) {
         double rawSaw = 2.0 * phase - 1.0;
-        rawSaw -= polyBlep(phase, inc);
+        rawSaw -= polyBlep(phase, inc, skipPostZero, maxLook);
         sum += rawSaw;
         ++active;
     }
     if (pul) {
         double rawPul = phase < pw01 ? 1.0 : -1.0;
-        rawPul += polyBlep(phase, inc);
+        rawPul += polyBlep(phase, inc, skipPostZero, maxLook);
         double shifted = phase - pw01;
         if (shifted < 0.0) shifted += 1.0;
-        rawPul -= polyBlep(shifted, inc);
+        rawPul -= polyBlep(shifted, inc, false, maxLook);
         // Remove DC offset introduced by asymmetric pulse width.
         rawPul -= (2.0 * pw01 - 1.0);
         sum += rawPul;
@@ -564,32 +570,47 @@ double Atc1Engine::processOneSample(double extSample) {
     const double osc1Pw = pwParamToDuty(double(params_[static_cast<size_t>(ParamId::Osc1Pw)]) + mwO1Pw + e3O1Pw + lfoO1Pw);
 
     const double osc1Out = generateVcoWave(osc1Phase_, osc1Inc, osc1Pw, o1Tri, o1Saw, o1Pul);
-    double osc2Out = (osc2SyncSkip_
-        ? generateVcoWaveNaive(osc2Phase_, osc2Pw, o2Tri, o2Saw, o2Pul)
-        : generateVcoWave(osc2Phase_, osc2Inc, osc2Pw, o2Tri, o2Saw, o2Pul)) + osc2SyncBlep_;
+    const double nextOsc1 = osc1Phase_ + osc1Inc;
+    const bool osc1Wrapped = (nextOsc1 >= 1.0);
+    const double wrapFrac1 = osc1Wrapped ? (nextOsc1 - std::floor(nextOsc1)) : nextOsc1;
+    const bool willSync = osc2Sync && osc1Wrapped;
+    const double dSync = (willSync && osc1Inc > 1e-9) ? std::clamp(wrapFrac1 / osc1Inc, 0.0, 1.0) : 0.0;
+    const double alphaSync = 1.0 - dSync;
+    double osc2Out = generateVcoWave(osc2Phase_, osc2Inc, osc2Pw, o2Tri, o2Saw, o2Pul,
+                                     osc2SyncSkip_, willSync ? alphaSync : 1.0) + osc2SyncBlep_;
     osc2SyncBlep_ = 0.0;
     osc2SyncSkip_ = false;
     const double old2 = osc2Phase_;
+    osc1Phase_ = wrapFrac1;
 
-    osc1Phase_ += osc1Inc;
-    bool osc1Wrapped = false;
-    if (osc1Phase_ >= 1.0) {
-        osc1Phase_ -= std::floor(osc1Phase_);
-        osc1Wrapped = true;
-    }
-
-    if (osc2Sync && osc1Wrapped) {
-        // Subsample phase reset + 2-point PolyBLEP minimizes hard-sync aliasing.
-        const double d = osc1Inc > 1e-9 ? std::clamp(osc1Phase_ / osc1Inc, 0.0, 1.0) : 0.0;
-        const double alpha = 1.0 - d;
-        double ph2Before = old2 + osc2Inc * alpha;
+    if (willSync) {
+        // Subsample phase reset + 2-point PolyBLEP (plus post-BLEPs for slave edges crossed before reset).
+        double ph2Before = old2 + osc2Inc * alphaSync;
+        const double endPh2 = ph2Before;
         ph2Before -= std::floor(ph2Before);
         const double jump = generateVcoWaveNaive(0.0, osc2Pw, o2Tri, o2Saw, o2Pul)
                           - generateVcoWaveNaive(ph2Before, osc2Pw, o2Tri, o2Saw, o2Pul);
-        osc2Out += 0.5 * jump * d * d;
-        osc2SyncBlep_ = -0.5 * jump * alpha * alpha;
+        osc2Out += 0.5 * jump * dSync * dSync;
+        double postCorr = -0.5 * jump * alphaSync * alphaSync;
+        if (osc2Inc > 1e-12 && (o2Saw || o2Pul)) {
+            const int active = (o2Tri ? 1 : 0) + (o2Saw ? 1 : 0) + (o2Pul ? 1 : 0);
+            const double scale = active <= 1 ? 1.0 : (1.0 / std::sqrt(double(active)));
+            auto addEdge = [&](double edge, double dir) noexcept {
+                const double ePos = (edge > old2) ? edge : (edge + 1.0);
+                if (ePos <= endPh2) {
+                    const double t = (ePos - old2) / osc2Inc;
+                    if (t < 1.0) postCorr -= scale * dir * t * t;
+                }
+            };
+            if (o2Saw) addEdge(0.0, -1.0);
+            if (o2Pul) {
+                addEdge(0.0, +1.0);
+                addEdge(osc2Pw, -1.0);
+            }
+        }
+        osc2SyncBlep_ = postCorr;
         osc2SyncSkip_ = true;
-        osc2Phase_ = std::fmod(d * osc2Inc, 1.0);
+        osc2Phase_ = std::fmod(dSync * osc2Inc, 1.0);
     } else {
         osc2Phase_ += osc2Inc;
         if (osc2Phase_ >= 1.0) {
