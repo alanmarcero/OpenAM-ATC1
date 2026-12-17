@@ -10,6 +10,63 @@ namespace atc1 {
 
 inline constexpr double kPi = 3.14159265358979323846;
 
+inline double flushDenorm(double x) noexcept { return std::abs(x) < 1e-30 ? 0.0 : x; }
+
+// Polyphase IIR half-band 2x resampler (de Soras elliptic design: -91 dB stopband, flat to 0.44 * fs).
+struct HalfBand2x {
+    static constexpr double kA0[4] = {0.0472898531, 0.3385179585, 0.6552730688, 0.8745126132};
+    static constexpr double kA1[4] = {0.1727806110, 0.5069776792, 0.7764899192, 0.9589457184};
+    double u0[5]{}, u1[5]{}, d0[5]{}, d1[5]{}, dp = 0.0;
+
+    void reset() noexcept {
+        for (int i = 0; i < 5; ++i) u0[i] = u1[i] = d0[i] = d1[i] = 0.0;
+        dp = 0.0;
+    }
+    static inline double ap4(double x, double* t, const double* a) noexcept {
+        const double y0 = a[0] * (x - t[1]) + t[0];
+        const double y1 = a[1] * (y0 - t[2]) + t[1];
+        const double y2 = a[2] * (y1 - t[3]) + t[2];
+        const double y3 = a[3] * (y2 - t[4]) + t[3];
+        t[0] = x; t[1] = y0; t[2] = y1; t[3] = y2; t[4] = y3;
+        return y3;
+    }
+    inline void up(double x, double& a, double& b) noexcept {
+        a = ap4(x, u0, kA0);
+        b = ap4(x, u1, kA1);
+    }
+    inline double down(double a, double b) noexcept {
+        const double y = 0.5 * (ap4(a, d0, kA0) + ap4(dp, d1, kA1));
+        dp = b;
+        return y;
+    }
+};
+
+struct Oversampler {
+    HalfBand2x s1, s2;
+    void reset() noexcept { s1.reset(); s2.reset(); }
+    template <typename Fn>
+    inline double run(int os, double x, Fn&& fn) noexcept {
+        if (os == 4) {
+            double a, b, a0, a1, b0, b1;
+            s1.up(x, a, b);
+            s2.up(a, a0, a1);
+            s2.up(b, b0, b1);
+            const double y0 = fn(a0);
+            const double y1 = fn(a1);
+            const double y2 = fn(b0);
+            const double y3 = fn(b1);
+            const double d0 = s2.down(y0, y1);
+            const double d1 = s2.down(y2, y3);
+            return s1.down(d0, d1);
+        }
+        double a, b;
+        s1.up(x, a, b);
+        const double y0 = fn(a);
+        const double y1 = fn(b);
+        return s1.down(y0, y1);
+    }
+};
+
 // Maps ATC-1 cutoff control (0..127 + modulation in semitone/unit space) to Hz (~16 Hz .. ~26.5 kHz).
 // Calibrated so the ARP 2600 cartridge opens cleanly past 18-20 kHz (fixing the vintage 4072 12 kHz ceiling).
 inline double cutoffParamToHz(double cutoff0to127) {
@@ -38,6 +95,7 @@ public:
             s_[i] = 0.0;
             y_[i] = 0.0;
         }
+        resampler_.reset();
         rng_ = 0x13579BDFu;
     }
 
@@ -49,18 +107,21 @@ public:
     }
 
     double process(double input, double cutoffHz, double res0to127) {
-        const double k = resToK(res0to127);
+        if (res0to127 != cachedRes_) {
+            cachedRes_ = res0to127;
+            cachedK_ = resToK(res0to127);
+        }
+        const double k = cachedK_;
         const double osSr = sampleRate_ * double(os_);
         const double fc = std::min(cutoffHz, osSr * 0.42);
         const double g = std::tan(kPi * fc / osSr);
-
-        double outSum = 0.0;
-        for (int n = 0; n < os_; ++n) {
+        const double out = resampler_.run(os_, input, [&](double xs) noexcept {
             rng_ = rng_ * 1664525u + 1013904223u;
             const double thermal = (double(int32_t(rng_)) * (1.0 / 2147483648.0)) * 2.5e-6;
-            outSum += step(input + thermal, g, k);
-        }
-        return outSum * invOs_;
+            return step(xs + thermal, g, k);
+        });
+        for (int i = 0; i < 4; ++i) { s_[i] = flushDenorm(s_[i]); y_[i] = flushDenorm(y_[i]); }
+        return out;
     }
 
 private:
@@ -71,15 +132,15 @@ private:
     static constexpr double kStageHeadroom = 4.2;
     static constexpr double kInvHeadroom = 1.0 / kStageHeadroom;
 
-    static double satIn(double x) { return std::tanh(x + kBias) - kBiasTanh; }
-    static double dSatIn(double x) {
+    static inline void satInBoth(double x, double& v, double& dv) noexcept {
         const double t = std::tanh(x + kBias);
-        return 1.0 - t * t;
+        v = t - kBiasTanh;
+        dv = 1.0 - t * t;
     }
-    static double satSt(double x) { return kStageHeadroom * std::tanh(x * kInvHeadroom); }
-    static double dSatSt(double x) {
+    static inline void satStBoth(double x, double& v, double& dv) noexcept {
         const double t = std::tanh(x * kInvHeadroom);
-        return 1.0 - t * t;
+        v = kStageHeadroom * t;
+        dv = 1.0 - t * t;
     }
 
     double step(double in, double g, double k) {
@@ -87,16 +148,16 @@ private:
         constexpr double kDrive = 0.92;
         constexpr double kInvDrive = 1.0 / kDrive;
         const double xIn = in * kDrive;
+        double su = 0.0, t0 = 0.0, t1 = 0.0, t2 = 0.0, t3 = 0.0;
+        bool converged = false;
 
         for (int iter = 0; iter < 3; ++iter) {
-            const double u = xIn - k * y3;
-            const double su = satIn(u);
-            const double dsu = dSatIn(u);
-
-            const double t0 = satSt(y0), dt0 = dSatSt(y0);
-            const double t1 = satSt(y1), dt1 = dSatSt(y1);
-            const double t2 = satSt(y2), dt2 = dSatSt(y2);
-            const double t3 = satSt(y3), dt3 = dSatSt(y3);
+            double dsu, dt0, dt1, dt2, dt3;
+            satInBoth(xIn - k * y3, su, dsu);
+            satStBoth(y0, t0, dt0);
+            satStBoth(y1, t1, dt1);
+            satStBoth(y2, t2, dt2);
+            satStBoth(y3, t3, dt3);
 
             const double f0 = y0 - s_[0] - g * (su - t0);
             const double f1 = y1 - s_[1] - g * (t0 - t1);
@@ -117,41 +178,41 @@ private:
             const double g2 = b2 / a1;
             const double g3 = b3 / a2;
 
-            const double chain = g1 * g2 * g3;
             const double rhs3 = -f3 + g3 * (-f2 + g2 * (-f1 + g1 * (-f0)));
-            const double d3 = rhs3 / (a3 + c0 * chain);
+            const double d3 = rhs3 / (a3 + c0 * g1 * g2 * g3);
             const double d0 = (-f0 - c0 * d3) / a0;
             const double d1 = (-f1 + b1 * d0) / a1;
             const double d2 = (-f2 + b2 * d1) / a2;
 
-            y0 += d0;
-            y1 += d1;
-            y2 += d2;
-            y3 += d3;
+            y0 += d0; y1 += d1; y2 += d2; y3 += d3;
+            if (std::abs(d0) + std::abs(d1) + std::abs(d2) + std::abs(d3) < 1e-8) {
+                converged = true;
+                break;
+            }
         }
-
-        const double su = satIn(xIn - k * y3);
-        const double t0 = satSt(y0);
-        const double t1 = satSt(y1);
-        const double t2 = satSt(y2);
-        const double t3 = satSt(y3);
+        if (!converged) {
+            double dummy;
+            satInBoth(xIn - k * y3, su, dummy);
+            satStBoth(y0, t0, dummy); satStBoth(y1, t1, dummy);
+            satStBoth(y2, t2, dummy); satStBoth(y3, t3, dummy);
+        }
 
         s_[0] = y0 + g * (su - t0);
         s_[1] = y1 + g * (t0 - t1);
         s_[2] = y2 + g * (t1 - t2);
         s_[3] = y3 + g * (t2 - t3);
-        y_[0] = y0;
-        y_[1] = y1;
-        y_[2] = y2;
-        y_[3] = y3;
+        y_[0] = y0; y_[1] = y1; y_[2] = y2; y_[3] = y3;
         return y3 * kInvDrive;
     }
 
     double sampleRate_ = 48000.0;
     int os_ = 4;
     double invOs_ = 0.25;
+    double cachedRes_ = -1.0;
+    double cachedK_ = 0.0;
     double s_[4]{};
     double y_[4]{};
+    Oversampler resampler_;
     uint32_t rng_ = 0x13579BDFu;
 };
 
@@ -176,23 +237,23 @@ public:
     void reset() {
         ic1_ = 0.0;
         ic2_ = 0.0;
+        resampler_.reset();
     }
 
     double process(double input, double cutoffHz, double res0to127, int mode) {
-        const double r = std::clamp(res0to127 / 127.0, 0.0, 1.0);
-        // Oberheim SEM-1A CA3080 OTA + silicon diode (~0.6 V) feedback limiting holds SEM
-        // at the threshold of self-oscillation without sustained runaway sine oscillation ([MAN96] p. 8).
-        // estimate: ATC-1 SEM cartridge feedback damping floor (0.145) and taper exponent (0.78).
-        const double damp = 2.0 - 1.855 * std::pow(r, 0.78);
+        if (res0to127 != cachedRes_) {
+            cachedRes_ = res0to127;
+            const double r = std::clamp(res0to127 / 127.0, 0.0, 1.0);
+            cachedDamp_ = 2.0 - 1.855 * std::pow(r, 0.78);
+        }
+        const double damp = cachedDamp_;
         const double osSr = sampleRate_ * double(os_);
         const double fc = std::min(cutoffHz, osSr * 0.42);
         const double g = std::tan(kPi * fc / osSr);
-
-        double outSum = 0.0;
-        for (int n = 0; n < os_; ++n) {
-            outSum += step(input, g, damp, mode);
-        }
-        return outSum * invOs_;
+        const double out = resampler_.run(os_, input, [&](double xs) noexcept { return step(xs, g, damp, mode); });
+        ic1_ = flushDenorm(ic1_);
+        ic2_ = flushDenorm(ic2_);
+        return out;
     }
 
 private:
@@ -224,8 +285,11 @@ private:
     double sampleRate_ = 48000.0;
     int os_ = 4;
     double invOs_ = 0.25;
+    double cachedRes_ = -1.0;
+    double cachedDamp_ = 2.0;
     double ic1_ = 0.0;
     double ic2_ = 0.0;
+    Oversampler resampler_;
 };
 
 // -----------------------------------------------------------------------------
@@ -255,6 +319,7 @@ public:
         }
         hpInPrev_ = 0.0;
         hpOutPrev_ = 0.0;
+        resampler_.reset();
         rng_ = 0x2468ACE1u;
     }
 
@@ -273,7 +338,12 @@ public:
         hpInPrev_ = input;
         hpOutPrev_ = hp;
 
-        const double k = resToK(res0to127, accent01);
+        if (res0to127 != cachedRes_ || accent01 != cachedAcc_) {
+            cachedRes_ = res0to127;
+            cachedAcc_ = accent01;
+            cachedK_ = resToK(res0to127, accent01);
+        }
+        const double k = cachedK_;
         const double osSr = sampleRate_ * double(os_);
         // Compensate the +1.1597x resonant peak shift (1 - 1/1.1597 = 0.1377) gently only near
         // self-oscillation so pitch-tracking self-oscillation tracks cutoff while squelch stays iconic.
@@ -285,13 +355,14 @@ public:
         const double g0 = std::min(g * (11.0 / 6.0), 12.0);
         const double drive = 1.08 + 0.52 * std::clamp(accent01, 0.0, 1.0);
 
-        double outSum = 0.0;
-        for (int n = 0; n < os_; ++n) {
+        const double out = resampler_.run(os_, hp * drive, [&](double xs) noexcept {
             rng_ = rng_ * 1664525u + 1013904223u;
             const double thermal = (double(int32_t(rng_)) * (1.0 / 2147483648.0)) * 2.5e-6;
-            outSum += step(hp * drive + thermal, g0, g, k);
-        }
-        return outSum * invOs_;
+            return step(xs + thermal, g0, g, k);
+        });
+        for (int i = 0; i < 4; ++i) { s_[i] = flushDenorm(s_[i]); y_[i] = flushDenorm(y_[i]); }
+        hpOutPrev_ = flushDenorm(hpOutPrev_);
+        return out;
     }
 
 private:
@@ -301,28 +372,28 @@ private:
     static constexpr double kStageHr = 2.6;
     static constexpr double kInvHr = 1.0 / kStageHr;
 
-    static double satDiodeIn(double x) { return std::tanh(x + kBias) - kBiasTanh; }
-    static double dSatDiodeIn(double x) {
+    static inline void satDiodeInBoth(double x, double& v, double& dv) noexcept {
         const double t = std::tanh(x + kBias);
-        return 1.0 - t * t;
+        v = t - kBiasTanh;
+        dv = 1.0 - t * t;
     }
-    static double satDiodeSt(double x) { return kStageHr * std::tanh(x * kInvHr); }
-    static double dSatDiodeSt(double x) {
+    static inline void satDiodeStBoth(double x, double& v, double& dv) noexcept {
         const double t = std::tanh(x * kInvHr);
-        return 1.0 - t * t;
+        v = kStageHr * t;
+        dv = 1.0 - t * t;
     }
 
     double step(double in, double g0, double g, double k) {
         double y0 = y_[0], y1 = y_[1], y2 = y_[2], y3 = y_[3];
+        double su = 0.0, t0 = 0.0, t1 = 0.0, t2 = 0.0, t3 = 0.0;
+        bool converged = false;
         for (int iter = 0; iter < 3; ++iter) {
-            const double u = in - k * y3;
-            const double su = satDiodeIn(u);
-            const double dsu = dSatDiodeIn(u);
-
-            const double t0 = satDiodeSt(y0), dt0 = dSatDiodeSt(y0);
-            const double t1 = satDiodeSt(y1), dt1 = dSatDiodeSt(y1);
-            const double t2 = satDiodeSt(y2), dt2 = dSatDiodeSt(y2);
-            const double t3 = satDiodeSt(y3), dt3 = dSatDiodeSt(y3);
+            double dsu, dt0, dt1, dt2, dt3;
+            satDiodeInBoth(in - k * y3, su, dsu);
+            satDiodeStBoth(y0, t0, dt0);
+            satDiodeStBoth(y1, t1, dt1);
+            satDiodeStBoth(y2, t2, dt2);
+            satDiodeStBoth(y3, t3, dt3);
 
             const double f0 = y0 - s_[0] - g0 * (su - t0);
             const double f1 = y1 - s_[1] - g * (t0 - t1);
@@ -349,37 +420,39 @@ private:
             const double d1 = (-f1 + b1 * d0) / a1;
             const double d2 = (-f2 + b2 * d1) / a2;
 
-            y0 += d0;
-            y1 += d1;
-            y2 += d2;
-            y3 += d3;
+            y0 += d0; y1 += d1; y2 += d2; y3 += d3;
+            if (std::abs(d0) + std::abs(d1) + std::abs(d2) + std::abs(d3) < 1e-8) {
+                converged = true;
+                break;
+            }
         }
-
-        const double su = satDiodeIn(in - k * y3);
-        const double t0 = satDiodeSt(y0);
-        const double t1 = satDiodeSt(y1);
-        const double t2 = satDiodeSt(y2);
-        const double t3 = satDiodeSt(y3);
+        if (!converged) {
+            double dummy;
+            satDiodeInBoth(in - k * y3, su, dummy);
+            satDiodeStBoth(y0, t0, dummy); satDiodeStBoth(y1, t1, dummy);
+            satDiodeStBoth(y2, t2, dummy); satDiodeStBoth(y3, t3, dummy);
+        }
 
         s_[0] = y0 + g0 * (su - t0);
         s_[1] = y1 + g * (t0 - t1);
         s_[2] = y2 + g * (t1 - t2);
         s_[3] = y3 + g * (t2 - t3);
-        y_[0] = y0;
-        y_[1] = y1;
-        y_[2] = y2;
-        y_[3] = y3;
+        y_[0] = y0; y_[1] = y1; y_[2] = y2; y_[3] = y3;
         return y3;
     }
 
     double sampleRate_ = 48000.0;
     int os_ = 4;
     double invOs_ = 0.25;
+    double cachedRes_ = -1.0;
+    double cachedAcc_ = -1.0;
+    double cachedK_ = 0.0;
     double hpCoeff_ = 0.997;
     double hpInPrev_ = 0.0;
     double hpOutPrev_ = 0.0;
     double s_[4]{};
     double y_[4]{};
+    Oversampler resampler_;
     uint32_t rng_ = 0x2468ACE1u;
 };
 
@@ -408,6 +481,7 @@ public:
             y_[i] = 0.0;
         }
         tiltLp_ = 0.0;
+        resampler_.reset();
         rng_ = 0x55AA33CCu;
     }
 
@@ -422,7 +496,11 @@ public:
         tiltLp_ = tiltAlpha_ * tiltLp_ + (1.0 - tiltAlpha_) * input;
         const double focusedIn = input + 0.28 * (input - tiltLp_);
 
-        const double k = resToK(res0to127);
+        if (res0to127 != cachedRes_) {
+            cachedRes_ = res0to127;
+            cachedK_ = resToK(res0to127);
+        }
+        const double k = cachedK_;
         const double osSr = sampleRate_ * double(os_);
         const double fc = std::min(cutoffHz, osSr * 0.44);
         const double g = std::tan(kPi * fc / osSr);
@@ -430,13 +508,14 @@ public:
         // Partial passband compensation keeps ARP 2600 punchy under resonance (unlike MINI bass drop).
         const double comp = 1.0 + 0.36 * (std::min(k, 4.0) * 0.25);
 
-        double outSum = 0.0;
-        for (int n = 0; n < os_; ++n) {
+        const double out = resampler_.run(os_, focusedIn * comp, [&](double xs) noexcept {
             rng_ = rng_ * 1664525u + 1013904223u;
             const double thermal = (double(int32_t(rng_)) * (1.0 / 2147483648.0)) * 2.5e-6;
-            outSum += step(focusedIn * comp + thermal, g, k);
-        }
-        return outSum * invOs_;
+            return step(xs + thermal, g, k);
+        });
+        for (int i = 0; i < 4; ++i) { s_[i] = flushDenorm(s_[i]); y_[i] = flushDenorm(y_[i]); }
+        tiltLp_ = flushDenorm(tiltLp_);
+        return out;
     }
 
 private:
@@ -446,28 +525,28 @@ private:
     static constexpr double kStageHr = 3.1;
     static constexpr double kInvHr = 1.0 / kStageHr;
 
-    static double satOta(double x) { return kInvFbDrive * std::tanh(x * kFeedbackDrive); }
-    static double dSatOta(double x) {
+    static inline void satOtaBoth(double x, double& v, double& dv) noexcept {
         const double t = std::tanh(x * kFeedbackDrive);
-        return 1.0 - t * t;
+        v = kInvFbDrive * t;
+        dv = 1.0 - t * t;
     }
-    static double satSt(double x) { return kStageHr * std::tanh(x * kInvHr); }
-    static double dSatSt(double x) {
+    static inline void satStBoth(double x, double& v, double& dv) noexcept {
         const double t = std::tanh(x * kInvHr);
-        return 1.0 - t * t;
+        v = kStageHr * t;
+        dv = 1.0 - t * t;
     }
 
     double step(double in, double g, double k) {
         double y0 = y_[0], y1 = y_[1], y2 = y_[2], y3 = y_[3];
+        double su = 0.0, t0 = 0.0, t1 = 0.0, t2 = 0.0, t3 = 0.0;
+        bool converged = false;
         for (int iter = 0; iter < 3; ++iter) {
-            const double u = in - k * y3;
-            const double su = satOta(u);
-            const double dsu = dSatOta(u);
-
-            const double t0 = satSt(y0), dt0 = dSatSt(y0);
-            const double t1 = satSt(y1), dt1 = dSatSt(y1);
-            const double t2 = satSt(y2), dt2 = dSatSt(y2);
-            const double t3 = satSt(y3), dt3 = dSatSt(y3);
+            double dsu, dt0, dt1, dt2, dt3;
+            satOtaBoth(in - k * y3, su, dsu);
+            satStBoth(y0, t0, dt0);
+            satStBoth(y1, t1, dt1);
+            satStBoth(y2, t2, dt2);
+            satStBoth(y3, t3, dt3);
 
             const double f0 = y0 - s_[0] - g * (su - t0);
             const double f1 = y1 - s_[1] - g * (t0 - t1);
@@ -494,36 +573,37 @@ private:
             const double d1 = (-f1 + b1 * d0) / a1;
             const double d2 = (-f2 + b2 * d1) / a2;
 
-            y0 += d0;
-            y1 += d1;
-            y2 += d2;
-            y3 += d3;
+            y0 += d0; y1 += d1; y2 += d2; y3 += d3;
+            if (std::abs(d0) + std::abs(d1) + std::abs(d2) + std::abs(d3) < 1e-8) {
+                converged = true;
+                break;
+            }
         }
-
-        const double su = satOta(in - k * y3);
-        const double t0 = satSt(y0);
-        const double t1 = satSt(y1);
-        const double t2 = satSt(y2);
-        const double t3 = satSt(y3);
+        if (!converged) {
+            double dummy;
+            satOtaBoth(in - k * y3, su, dummy);
+            satStBoth(y0, t0, dummy); satStBoth(y1, t1, dummy);
+            satStBoth(y2, t2, dummy); satStBoth(y3, t3, dummy);
+        }
 
         s_[0] = y0 + g * (su - t0);
         s_[1] = y1 + g * (t0 - t1);
         s_[2] = y2 + g * (t1 - t2);
         s_[3] = y3 + g * (t2 - t3);
-        y_[0] = y0;
-        y_[1] = y1;
-        y_[2] = y2;
-        y_[3] = y3;
+        y_[0] = y0; y_[1] = y1; y_[2] = y2; y_[3] = y3;
         return y3;
     }
 
     double sampleRate_ = 48000.0;
     int os_ = 4;
     double invOs_ = 0.25;
+    double cachedRes_ = -1.0;
+    double cachedK_ = 0.0;
     double tiltAlpha_ = 0.8;
     double tiltLp_ = 0.0;
     double s_[4]{};
     double y_[4]{};
+    Oversampler resampler_;
     uint32_t rng_ = 0x55AA33CCu;
 };
 

@@ -540,6 +540,32 @@ int main(int argc, char** argv) {
         const double cpuPct = (elapsedSec / 10.0) * 100.0;
         std::printf("  CPU benchmark (10s @ 48 kHz): %.3fs wall (%.2f%% single-core real-time)\n", elapsedSec, cpuPct);
         check(cpuPct < 25.0, "Real-time CPU load comfortably under 25% of one core");
+
+        // Regression: 4x polyphase half-band oversampler rejects 3rd-harmonic foldback (> 60 dB) and stays flat to 18 kHz
+        MiniLadderCartridge miniAlias;
+        miniAlias.setSampleRate(44100.0);
+        double cf = 0.0, sf = 0.0, ca = 0.0, sa = 0.0;
+        for (int i = 0; i < 16384 + 2048; ++i) {
+            const double y = miniAlias.process(0.9 * std::sin(2.0 * kPi * 13000.0 * i / 44100.0), 25000.0, 0.0);
+            if (i >= 2048) {
+                const double af = 2.0 * kPi * 13000.0 * i / 44100.0;
+                const double aa = 2.0 * kPi * 5100.0 * i / 44100.0;
+                cf += y * std::cos(af); sf += y * std::sin(af);
+                ca += y * std::cos(aa); sa += y * std::sin(aa);
+            }
+        }
+        const double aliasDb = 20.0 * std::log10((std::hypot(ca, sa) + 1e-15) / std::hypot(cf, sf));
+        check(aliasDb < -60.0, "MINI 4x oversampled 13 kHz drive 3rd-harmonic alias stays below -60 dB");
+
+        Oversampler osChk;
+        double e18 = 0.0;
+        int c18 = 0;
+        for (int i = 0; i < 4096; ++i) {
+            const double y = osChk.run(4, std::sin(2.0 * kPi * 18000.0 * i / 44100.0), [](double x) { return x; });
+            if (i > 1024) { e18 += y * y; ++c18; }
+        }
+        const double g18Db = 20.0 * std::log10(std::sqrt(2.0 * e18 / c18));
+        check(std::abs(g18Db) < 0.05, "4x half-band identity round-trip is flat within 0.05 dB at 18 kHz");
     }
 
     std::printf("test_atc1_dsp: %s (%d failures)\n", gFails == 0 ? "PASSED" : "FAILED", gFails);

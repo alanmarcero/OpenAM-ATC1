@@ -16,7 +16,17 @@ class ExpAdsr {
 public:
     enum class Stage : uint8_t { Idle = 0, Attack, Decay, Sustain, Release };
 
-    void setSampleRate(double sr) { sampleRate_ = std::max(8000.0, sr); }
+    void setSampleRate(double sr) {
+        sampleRate_ = std::max(8000.0, sr);
+        for (int i = 0; i < 128; ++i) {
+            const double t = paramToSeconds(i);
+            const double samples = std::max(1.0, t * sampleRate_);
+            atkAlpha_[static_cast<size_t>(i)] = 1.0 - std::exp(-1.6094 / samples);
+            decAlpha_[static_cast<size_t>(i)] = 1.0 - std::exp(-4.605 / samples);
+        }
+        susAlpha_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.006 * sampleRate_));
+        tablesReady_ = true;
+    }
     void reset() {
         stage_ = Stage::Idle;
         value_ = 0.0;
@@ -39,9 +49,14 @@ public:
 
     // Time mapping: 0..127 -> 1 ms .. 15 s exponential curve (ATC-1 manual p. ii).
     static double paramToSeconds(int val0to127) {
-        const double x = std::clamp(double(val0to127) / 127.0, 0.0, 1.0);
-        // 0.001 * 15000^x spans exact 1.0 ms (0) to 15.0 s (127).
-        return 0.001 * std::pow(15000.0, x);
+        static const std::array<double, 128> lut = [] {
+            std::array<double, 128> a{};
+            for (int i = 0; i < 128; ++i) {
+                a[static_cast<size_t>(i)] = 0.001 * std::pow(15000.0, double(i) / 127.0);
+            }
+            return a;
+        }();
+        return lut[static_cast<size_t>(std::clamp(val0to127, 0, 127))];
     }
 
     double process(int atk, int dec, int sus, int rel) {
@@ -49,13 +64,12 @@ public:
             value_ = 0.0;
             return 0.0;
         }
+        if (!tablesReady_) setSampleRate(sampleRate_);
 
         const double susLvl = std::clamp(double(sus) / 127.0, 0.0, 1.0);
 
         if (stage_ == Stage::Attack) {
-            const double t = paramToSeconds(atk);
-            // Capacitor target 1.25 reaches 1.0 in ~1.61 * tau -> scale tau accordingly.
-            const double alpha = 1.0 - std::exp(-1.6094 / std::max(1.0, t * sampleRate_));
+            const double alpha = atkAlpha_[static_cast<size_t>(std::clamp(atk, 0, 127))];
             value_ += (1.25 - value_) * alpha;
             if (value_ >= 1.0) {
                 value_ = 1.0;
@@ -65,8 +79,7 @@ public:
         }
 
         if (stage_ == Stage::Decay) {
-            const double t = paramToSeconds(dec);
-            const double alpha = 1.0 - std::exp(-4.605 / std::max(1.0, t * sampleRate_));
+            const double alpha = decAlpha_[static_cast<size_t>(std::clamp(dec, 0, 127))];
             value_ += (susLvl - value_) * alpha;
             if (std::abs(value_ - susLvl) < 1e-4) {
                 value_ = susLvl;
@@ -76,14 +89,12 @@ public:
         }
 
         if (stage_ == Stage::Sustain) {
-            const double alpha = 1.0 - std::exp(-1.0 / std::max(1.0, 0.006 * sampleRate_));
-            value_ += (susLvl - value_) * alpha;
+            value_ += (susLvl - value_) * susAlpha_;
             return value_;
         }
 
         // Release
-        const double t = paramToSeconds(rel);
-        const double alpha = 1.0 - std::exp(-4.605 / std::max(1.0, t * sampleRate_));
+        const double alpha = decAlpha_[static_cast<size_t>(std::clamp(rel, 0, 127))];
         value_ += (0.0 - value_) * alpha;
         if (value_ < 1e-5) {
             value_ = 0.0;
@@ -96,6 +107,10 @@ private:
     double sampleRate_ = 48000.0;
     Stage stage_ = Stage::Idle;
     double value_ = 0.0;
+    bool tablesReady_ = false;
+    double susAlpha_ = 0.003;
+    std::array<double, 128> atkAlpha_{};
+    std::array<double, 128> decAlpha_{};
 };
 
 class Atc1Lfo {
@@ -113,8 +128,14 @@ public:
 
     // ATC-1 manual p. ii: LFO frequency range 0.1 Hz .. 50 Hz.
     static double rateParamToHz(int rate0to127) {
-        const double x = std::clamp(double(rate0to127) / 127.0, 0.0, 1.0);
-        return 0.1 * std::pow(500.0, x);
+        static const std::array<double, 128> lut = [] {
+            std::array<double, 128> a{};
+            for (int i = 0; i < 128; ++i) {
+                a[static_cast<size_t>(i)] = 0.1 * std::pow(500.0, double(i) / 127.0);
+            }
+            return a;
+        }();
+        return lut[static_cast<size_t>(std::clamp(rate0to127, 0, 127))];
     }
 
     // ATC-1 manual p. 13: 8 MIDI clock sync beat divisions (1..8; 0 = Free).
@@ -233,6 +254,10 @@ private:
     // VCO phases & deterministic thermal drift.
     double osc1Phase_ = 0.0;
     double osc2Phase_ = 0.0;
+    double osc2SyncBlep_ = 0.0;
+    bool osc2SyncSkip_ = false;
+    int cachedGlideTime_ = -1;
+    double cachedGlideAlpha_ = 0.0;
     double driftPhase1_ = 0.0;
     double driftPhase2_ = 1.7;
     uint32_t noiseRng_ = 0xA7C1CAFEu;

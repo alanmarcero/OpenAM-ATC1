@@ -37,6 +37,15 @@ double polyBlamp(double t, double dt) {
     return 0.0;
 }
 
+double generateVcoWaveNaive(double phase, double pw01, bool tri, bool saw, bool pul) {
+    double sum = 0.0;
+    int active = 0;
+    if (tri) { sum += phase < 0.5 ? (4.0 * phase - 1.0) : (3.0 - 4.0 * phase); ++active; }
+    if (saw) { sum += 2.0 * phase - 1.0; ++active; }
+    if (pul) { sum += (phase < pw01 ? 1.0 : -1.0) - (2.0 * pw01 - 1.0); ++active; }
+    return active <= 1 ? sum : sum * (1.0 / std::sqrt(double(active)));
+}
+
 double generateVcoWave(double phase, double inc, double pw01, bool tri, bool saw, bool pul) {
     double sum = 0.0;
     int active = 0;
@@ -119,6 +128,9 @@ void Atc1Engine::reset() {
     lfo2_.reset(0xA7C151u);
     osc1Phase_ = 0.0;
     osc2Phase_ = 0.0;
+    osc2SyncBlep_ = 0.0;
+    osc2SyncSkip_ = false;
+    cachedGlideTime_ = -1;
     driftPhase1_ = 0.0;
     driftPhase2_ = 1.7;
     noiseRng_ = 0xA7C1CAFEu;
@@ -363,9 +375,12 @@ double Atc1Engine::processOneSample(double extSample) {
     const bool glideOn = params_[static_cast<size_t>(ParamId::GlideOn)] != 0;
     const int glideTime = params_[static_cast<size_t>(ParamId::GlideTime)];
     if (glideOn && glideTime > 0) {
-        const double glideSec = 0.004 * std::pow(1000.0, double(glideTime) / 127.0); // 4 ms .. 4 s
-        const double alpha = 1.0 - std::exp(-3.0 / std::max(1.0, glideSec * sampleRate_));
-        glidePitch_ += (targetPitch_ - glidePitch_) * alpha;
+        if (glideTime != cachedGlideTime_) {
+            cachedGlideTime_ = glideTime;
+            const double glideSec = 0.004 * std::pow(1000.0, double(glideTime) / 127.0); // 4 ms .. 4 s
+            cachedGlideAlpha_ = 1.0 - std::exp(-3.0 / std::max(1.0, glideSec * sampleRate_));
+        }
+        glidePitch_ += (targetPitch_ - glidePitch_) * cachedGlideAlpha_;
     }
     if (!glideOn || glideTime <= 0) {
         glidePitch_ = targetPitch_;
@@ -523,17 +538,21 @@ double Atc1Engine::processOneSample(double extSample) {
     const double osc2Inc = osc2Hz / sampleRate_;
     const double osc2Pw = pwParamToDuty(double(params_[static_cast<size_t>(ParamId::Osc2Pw)]) + mwO2Pw + e3O2Pw + lfoO2Pw);
 
-    // Advance OSC 1 (with optional audio-rate X-Mod from previous/current OSC 2 audio).
-    const double osc2RawPre = generateVcoWave(
-        osc2Phase_, osc2Inc, osc2Pw,
-        params_[static_cast<size_t>(ParamId::Osc2Tri)] != 0,
-        params_[static_cast<size_t>(ParamId::Osc2Saw)] != 0,
-        params_[static_cast<size_t>(ParamId::Osc2Pul)] != 0);
+    const bool o2Tri = params_[static_cast<size_t>(ParamId::Osc2Tri)] != 0;
+    const bool o2Saw = params_[static_cast<size_t>(ParamId::Osc2Saw)] != 0;
+    const bool o2Pul = params_[static_cast<size_t>(ParamId::Osc2Pul)] != 0;
+    const bool o1Tri = params_[static_cast<size_t>(ParamId::Osc1Tri)] != 0;
+    const bool o1Saw = params_[static_cast<size_t>(ParamId::Osc1Saw)] != 0;
+    const bool o1Pul = params_[static_cast<size_t>(ParamId::Osc1Pul)] != 0;
 
+    // Advance OSC 1 (with optional audio-rate X-Mod from current OSC 2 audio).
     const int xmodDest = params_[static_cast<size_t>(ParamId::XModDest)];
     const double xmodAmt = std::clamp((double(params_[static_cast<size_t>(ParamId::XModAmount)]) + mwXMod + e3XMod + lfoXMod) / 127.0, 0.0, 1.5);
     const bool xmodToOsc = (xmodDest == 1 || xmodDest == 3);
     const bool xmodToVcf = (xmodDest == 2 || xmodDest == 3);
+    const double osc2RawPre = (xmodToOsc && xmodAmt > 1e-6)
+        ? generateVcoWave(osc2Phase_, osc2Inc, osc2Pw, o2Tri, o2Saw, o2Pul)
+        : 0.0;
     // Audio-rate linear/exponential FM from OSC 2 into OSC 1 (up to +/-30 semitones at max X-Mod).
     const double xmodOscSemi = xmodToOsc ? (osc2RawPre * xmodAmt * 30.0) : 0.0;
 
@@ -543,6 +562,14 @@ double Atc1Engine::processOneSample(double extSample) {
     const double osc1Inc = osc1Hz / sampleRate_;
     const double osc1Pw = pwParamToDuty(double(params_[static_cast<size_t>(ParamId::Osc1Pw)]) + mwO1Pw + e3O1Pw + lfoO1Pw);
 
+    const double osc1Out = generateVcoWave(osc1Phase_, osc1Inc, osc1Pw, o1Tri, o1Saw, o1Pul);
+    double osc2Out = (osc2SyncSkip_
+        ? generateVcoWaveNaive(osc2Phase_, osc2Pw, o2Tri, o2Saw, o2Pul)
+        : generateVcoWave(osc2Phase_, osc2Inc, osc2Pw, o2Tri, o2Saw, o2Pul)) + osc2SyncBlep_;
+    osc2SyncBlep_ = 0.0;
+    osc2SyncSkip_ = false;
+    const double old2 = osc2Phase_;
+
     osc1Phase_ += osc1Inc;
     bool osc1Wrapped = false;
     if (osc1Phase_ >= 1.0) {
@@ -550,25 +577,24 @@ double Atc1Engine::processOneSample(double extSample) {
         osc1Wrapped = true;
     }
 
-    osc2Phase_ += osc2Inc;
-    if (osc2Phase_ >= 1.0) {
-        osc2Phase_ -= std::floor(osc2Phase_);
-    }
     if (osc2Sync && osc1Wrapped) {
-        // Subsample phase reset minimizes hard-sync aliasing.
-        osc2Phase_ = std::fmod(osc1Phase_ * (osc2Inc / std::max(1e-7, osc1Inc)), 1.0);
+        // Subsample phase reset + 2-point PolyBLEP minimizes hard-sync aliasing.
+        const double d = osc1Inc > 1e-9 ? std::clamp(osc1Phase_ / osc1Inc, 0.0, 1.0) : 0.0;
+        const double alpha = 1.0 - d;
+        double ph2Before = old2 + osc2Inc * alpha;
+        ph2Before -= std::floor(ph2Before);
+        const double jump = generateVcoWaveNaive(0.0, osc2Pw, o2Tri, o2Saw, o2Pul)
+                          - generateVcoWaveNaive(ph2Before, osc2Pw, o2Tri, o2Saw, o2Pul);
+        osc2Out += 0.5 * jump * d * d;
+        osc2SyncBlep_ = -0.5 * jump * alpha * alpha;
+        osc2SyncSkip_ = true;
+        osc2Phase_ = std::fmod(d * osc2Inc, 1.0);
+    } else {
+        osc2Phase_ += osc2Inc;
+        if (osc2Phase_ >= 1.0) {
+            osc2Phase_ -= std::floor(osc2Phase_);
+        }
     }
-
-    const double osc1Out = generateVcoWave(
-        osc1Phase_, osc1Inc, osc1Pw,
-        params_[static_cast<size_t>(ParamId::Osc1Tri)] != 0,
-        params_[static_cast<size_t>(ParamId::Osc1Saw)] != 0,
-        params_[static_cast<size_t>(ParamId::Osc1Pul)] != 0);
-    const double osc2Out = generateVcoWave(
-        osc2Phase_, osc2Inc, osc2Pw,
-        params_[static_cast<size_t>(ParamId::Osc2Tri)] != 0,
-        params_[static_cast<size_t>(ParamId::Osc2Saw)] != 0,
-        params_[static_cast<size_t>(ParamId::Osc2Pul)] != 0);
 
     // White noise generator (deterministic xorshift32).
     noiseRng_ ^= noiseRng_ << 13;
