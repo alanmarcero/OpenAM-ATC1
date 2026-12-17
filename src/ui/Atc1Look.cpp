@@ -69,10 +69,10 @@ uint8_t charToSegMask(char c) {
         case 't': case 'T': return 0x78;
         case 'U': case 'V': case 'v': return 0x3E;
         case 'u':           return 0x1C;
-        case 'W': case 'w': return 0x3E;
+        case 'W': case 'w': return 0x2A;
         case 'Y': case 'y': return 0x6E;
         case '-':           return 0x40;
-        case '+':           return 0x70;
+        case '+':           return 0x00;
         case '_':           return 0x08;
         default:            return 0x00;
     }
@@ -223,7 +223,7 @@ const char* selectorMedallionBottom() {
 
 const char* cartridgeBadgeTitle(int cartIndex) {
     static constexpr const char* kAuth[4] = { "TYPE: MINI", "TYPE: S.E.M.", "TYPE: 303", "TYPE: 2600" };
-    static constexpr const char* kFree[4] = { "24dB LADDER", "12dB SVF", "18dB DIODE", "24dB ARP" };
+    static constexpr const char* kFree[4] = { "24dB LADDER", "12dB SVF", "18dB DIODE", "24dB OTA" };
     const int i = std::clamp(cartIndex, 0, 3);
     return kTrademarkFree ? kFree[i] : kAuth[i];
 }
@@ -239,7 +239,7 @@ const char* cartridgeBadgeSub(int cartIndex) {
         "24 dB TRANSISTOR LADDER",
         "12 dB STATE VARIABLE",
         "18 dB DIODE + ACCENT",
-        "24 dB ARP RESONATOR"
+        "24 dB OTA RESONATOR"
     };
     const int i = std::clamp(cartIndex, 0, 3);
     return kTrademarkFree ? kFree[i] : kAuth[i];
@@ -635,9 +635,9 @@ void drawWaveformIcon(juce::Graphics& g, juce::Rectangle<float> bounds, int wave
         p.lineTo(x1, y1);
     }
     if (waveType == 1) {
-        // Sawtooth /|
+        // Falling sawtooth |\ (matches Studio Electronics _soc demos & engine polarity)
         p.startNewSubPath(x0, y1);
-        p.lineTo(x1, y0);
+        p.lineTo(x0, y0);
         p.lineTo(x1, y1);
     }
     if (waveType == 2) {

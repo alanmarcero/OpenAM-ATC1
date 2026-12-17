@@ -61,6 +61,9 @@ int main() {
                 std::printf("FAIL: formatLed3(%s, %d) = '%s' (len=%zu)\n", s.apvtsId, v, led.c_str(), led.size());
                 ++gFails;
             }
+            for (char ch : led) {
+                check(ch != '+' && ch != 'W' && ch != 'w', "formatLed3 avoids unrenderable '+' and 'W' glyphs");
+            }
             check(!val.empty(), "formatValue non-empty");
             check(!opt.empty(), "formatOption non-empty");
         }
@@ -68,20 +71,21 @@ int main() {
         check(!ledMax.empty() && ledMax.size() <= 3, "formatLed3(maxVal) strictly <= 3 chars");
     }
 
-    // Verify exact 34 native ATC-1 CCs matching pencilresearch/midi ATC-1.csv.
-    check(seenCcs.size() == 34, "Exactly 34 native ATC-1 CCs are mapped");
-    static constexpr uint8_t kExpected34Ccs[34] = {
+    // Verify exact 35 native ATC-1 CCs (1996 manual p. 16, including CC 74 X-Mod Amount).
+    check(seenCcs.size() == 35, "Exactly 35 native ATC-1 CCs are mapped");
+    static constexpr uint8_t kExpected35Ccs[35] = {
         54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
-        70, 71, 72, 73,
+        70, 71, 72, 73, 74,
         84, 85, 86, 87, 88,
         102, 103, 104, 105, 106,
         107, 108, 109, 110, 111,
         114, 115, 116, 117,
         119
     };
-    for (uint8_t cc : kExpected34Ccs) {
+    for (uint8_t cc : kExpected35Ccs) {
         check(seenCcs.count(cc) == 1, "Expected native ATC-1 CC present");
     }
+    check(findByNativeCc(74) == ParamId::XModAmount, "CC 74 maps to X-Mod Amount (manual p. 16)");
     check(findByNativeCc(112) == ParamId::Count, "CC 112 unassigned on ATC-1");
     check(findByNativeCc(113) == ParamId::Count, "CC 113 unassigned on ATC-1");
     check(findByNativeCc(118) == ParamId::Count, "CC 118 unassigned on ATC-1");
@@ -102,7 +106,11 @@ int main() {
             check(padToParam(pad, s) != ParamId::Count, "Multi-press sub-slot resolves valid ParamId");
             const char* banner = padSelectBannerLed3(pad, s);
             if (banner != nullptr) {
-                check(std::string(banner).size() <= 3, "Pad banner <= 3 chars");
+                const std::string bs(banner);
+                check(bs.size() <= 3, "Pad banner <= 3 chars");
+                for (char ch : bs) {
+                    check(ch != '+' && ch != 'W' && ch != 'w', "Pad banner avoids '+' and 'W' glyphs");
+                }
             }
         }
     }
@@ -114,8 +122,14 @@ int main() {
     check(padToParam(PadBender, 1) == ParamId::BendVcfAmount, "BEND 2nd press = VCF");
     check(padToParam(PadEnv3DecRel, 0) == ParamId::Env3Decay, "ENV3 DEC 1st press = Decay");
     check(padToParam(PadEnv3DecRel, 1) == ParamId::Env3Release, "ENV3 DEC 2nd press = Release");
+    check(formatValue(spec(ParamId::Osc1Pw), 0) == "10%", "PW 0 displays 10% (ATCeditor range)");
     check(formatValue(spec(ParamId::Osc1Pw), 60) == "50%", "PW 60 displays exact 50% square wave (manual p. 6)");
+    check(formatValue(spec(ParamId::Osc1Pw), 127) == "90%", "PW 127 displays 90% (ATCeditor range)");
     check(formatValue(spec(ParamId::Osc2Pw), 60) == "50%", "OSC 2 PW 60 displays exact 50% square wave");
+    check(spec(ParamId::MidiChannel).defaultVal == 1, "MidiChannel defaults to 1 (not OMNI)");
+    check(formatLed3(ParamId::OctaveTranspose, 1) == "1", "OctaveTranspose +1 renders as '1' without '+'");
+    check(padToParam(PadLfo1Targ, 1) == ParamId::Lfo1KeySync, "LFO 1 target 2nd press = Key Sync");
+    check(padToParam(PadLfo2Targ, 1) == ParamId::Lfo2KeySync, "LFO 2 target 2nd press = Key Sync");
 
     std::printf("test_atc1_params: %s (%d failures, %zu params, %zu native CCs)\n",
                 gFails == 0 ? "PASSED" : "FAILED", gFails, params.size(), seenCcs.size());

@@ -353,8 +353,9 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         for (int v = sp.minVal; v <= sp.maxVal; ++v) {
             const auto led = atc1::formatLed3(sp.id, v);
             for (char ch : led) {
-                if (ch != ' ' && atc1ui::sevenSegMaskForChar(ch) == 0u) {
-                    std::printf("  MISSING 7-SEG GLYPH: '%c' in '%s' (%s)\n", ch, led.c_str(), sp.apvtsId);
+                const bool badGlyph = (ch == '+' || ch == 'W' || ch == 'w');
+                if ((ch != ' ' && atc1ui::sevenSegMaskForChar(ch) == 0u) || badGlyph) {
+                    std::printf("  MISSING/BAD 7-SEG GLYPH: '%c' in '%s' (%s)\n", ch, led.c_str(), sp.apvtsId);
                     ++missing7Seg;
                 }
             }
@@ -364,12 +365,16 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         for (int sub = 0; sub < atc1::padSubPressCount(pad); ++sub) {
             if (const char* b = atc1::padSelectBannerLed3(pad, sub)) {
                 for (size_t k = 0; b[k] != '\0'; ++k) {
-                    if (b[k] != ' ' && atc1ui::sevenSegMaskForChar(b[k]) == 0u) ++missing7Seg;
+                    const char ch = b[k];
+                    if ((ch != ' ' && atc1ui::sevenSegMaskForChar(ch) == 0u)
+                        || ch == '+' || ch == 'W' || ch == 'w') {
+                        ++missing7Seg;
+                    }
                 }
             }
         }
     }
-    check(missing7Seg == 0, "Every character in formatLed3 & padSelectBannerLed3 has a non-blank 7-seg glyph");
+    check(missing7Seg == 0, "Every character in formatLed3 & padSelectBannerLed3 is a valid 7-seg glyph (no +/W)");
 
     // -------------------------------------------------------------------------
     // 2. True EVERY-Control-Slot Mouse Sweep + Strict 1:1 GestureRecorder
@@ -441,6 +446,9 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         if (after != before) ++movedSlots;
     }
     check(movedSlots == static_cast<int>(atc1::kParamCount), "Every single one of the 71 editor slots moved via MouseEvent");
+    // Restore MidiChannel to 1 after the 71-slot sweep stepped it (1 -> 2), so Ch 1 tests below are received.
+    proc.uiSetParam(atc1::ParamId::MidiChannel, 1);
+    pumpAudio(proc, 1, 256);
 
     // Double-click reset + post-double-click drag jitter must NOT snap back.
     {
@@ -539,14 +547,14 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         check(proc.getUiSnapshot().paramValue(atc1::ParamId::Osc1Tri) == triBefore,
               "Alt-click opens unified menu without toggling control");
 
-        // Pre-seeded 34 native CCs check.
+        // Pre-seeded 35 native CCs check (1996 manual p. 16, including CC 74 X-Mod Amount).
         int seededCount = 0;
         for (const auto& s : atc1::allParams()) {
             if (s.nativeCc != atc1::kNoCc && proc.midiCc().assignment(s.apvtsId) == static_cast<int>(s.nativeCc)) {
                 ++seededCount;
             }
         }
-        check(seededCount == 34, "All 34 verified native ATC-1 CCs are pre-seeded in MidiCcMapping");
+        check(seededCount == 35, "All 35 verified native ATC-1 CCs are pre-seeded in MidiCcMapping");
 
         // Lock Param preserves value across Program Change, Bank Change, SysEx load & Randomize,
         // while allowing direct UI edit & incoming MIDI CC.
@@ -556,7 +564,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         check(proc.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == 111, "Lock Param survives Program Change");
         proc.uiSelectBank(2);
         check(proc.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == 111, "Lock Param survives Bank Change");
-        const auto syx = atc1::encodeSingleSysex(atc1::makeInitPatch(0), 0, 0);
+        const auto syx = atc1::encodeSingleSysex(atc1::makeInitPatch(0));
         proc.loadSysexBytes(syx.data(), syx.size(), true);
         check(proc.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == 111, "Lock Param survives SysEx load");
         proc.uiRandomizePatch(0x123456u);
@@ -647,24 +655,33 @@ void runAllUiInvariants(const juce::File& tempStorage) {
             check(rSnap.activeBank == 2 && rSnap.activeSlot == 5 && rSnap.paramValue(atc1::ParamId::CartridgeType) == 2,
                   "Headless MIDI Program Change (no editor open) survives getStateInformation/setStateInformation");
 
-            // CC 0 = 2 followed by CC 32 = 0 must select Bank 3 (index 2), NOT clobber back to Bank 1!
-            juce::MidiBuffer msbFirst;
-            msbFirst.addEvent(juce::MidiMessage::controllerEvent(1, 0, 2), 0);
-            msbFirst.addEvent(juce::MidiMessage::controllerEvent(1, 32, 0), 2);
-            msbFirst.addEvent(juce::MidiMessage::programChange(1, 3), 4);
-            pumpAudio(headless, 2, 256, &msbFirst);
-            const auto msbSnap = headless.getUiSnapshot();
-            check(msbSnap.activeBank == 2 && msbSnap.activeSlot == 3,
-                  "Bank Select CC 0 = 2 followed by CC 32 = 0 selects Bank 3 cleanly");
+            // Strict ATC-1 Bank Select requires CC 0 == 0: CC 0 = 2 must NOT change bank!
+            {
+                juce::MidiBuffer toBank0;
+                toBank0.addEvent(juce::MidiMessage::controllerEvent(1, 0, 0), 0);
+                toBank0.addEvent(juce::MidiMessage::controllerEvent(1, 32, 0), 2);
+                toBank0.addEvent(juce::MidiMessage::programChange(1, 1), 4);
+                pumpAudio(headless, 1, 256, &toBank0);
+                check(headless.getUiSnapshot().activeBank == 0, "CC 0 = 0, CC 32 = 0 selects Bank 1");
 
-            // Subsequent LSB-only CC 32 = 0 + PC 4 must cleanly return to Bank 1 (index 0) after PC cleared MSB latch!
-            juce::MidiBuffer lsbReturn;
-            lsbReturn.addEvent(juce::MidiMessage::controllerEvent(1, 32, 0), 0);
-            lsbReturn.addEvent(juce::MidiMessage::programChange(1, 4), 2);
-            pumpAudio(headless, 1, 256, &lsbReturn);
-            const auto lsbSnap = headless.getUiSnapshot();
-            check(lsbSnap.activeBank == 0 && lsbSnap.activeSlot == 4,
-                  "LSB-only CC 32 = 0 cleanly returns to Bank 1 after prior CC 0 MSB Bank Select");
+                juce::MidiBuffer badMsb;
+                badMsb.addEvent(juce::MidiMessage::controllerEvent(1, 0, 2), 0);
+                badMsb.addEvent(juce::MidiMessage::controllerEvent(1, 32, 2), 2);
+                badMsb.addEvent(juce::MidiMessage::programChange(1, 3), 4);
+                pumpAudio(headless, 1, 256, &badMsb);
+                check(headless.getUiSnapshot().activeBank == 0 && headless.getUiSnapshot().activeSlot == 3,
+                      "Strict Bank Select ignores non-zero CC 0 (does not select Bank 3)");
+
+                // Intervening CC between CC 0 = 0 and CC 32 = 2 cancels the Bank Select pair.
+                juce::MidiBuffer brokenPair;
+                brokenPair.addEvent(juce::MidiMessage::controllerEvent(1, 0, 0), 0);
+                brokenPair.addEvent(juce::MidiMessage::controllerEvent(1, 105, 64), 2);
+                brokenPair.addEvent(juce::MidiMessage::controllerEvent(1, 32, 2), 4);
+                brokenPair.addEvent(juce::MidiMessage::programChange(1, 4), 6);
+                pumpAudio(headless, 1, 256, &brokenPair);
+                check(headless.getUiSnapshot().activeBank == 0,
+                      "Intervening CC between CC 0 and CC 32 cancels Bank Select");
+            }
 
             // MIDI PC followed by CC 105 = 120 & CC 7 = 42 before getUiSnapshot() must preserve overrides
             // without baking them into APVTS, so CC 121 cleanly restores Patch #10's original values!
@@ -693,11 +710,17 @@ void runAllUiInvariants(const juce::File& tempStorage) {
             resetPostPcCc.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 0);
             pumpAudio(headless, 2, 256, &resetPostPcCc);
             const auto afterRstPcSnap = headless.getUiSnapshot();
-            check(afterRstPcSnap.paramValue(atc1::ParamId::VcfCutoff) == expectedPc10Cut
-                  && afterRstPcSnap.paramValue(atc1::ParamId::PatchVolume) == expectedPc10Vol
-                  && !headless.midiCc().hasOverride("vcf_cutoff")
-                  && !headless.midiCc().hasOverride("patch_vol"),
-                  "CC 121 after reconciled post-PC CCs restores PC patch APVTS values (never baked overrides)");
+            check(afterRstPcSnap.paramValue(atc1::ParamId::VcfCutoff) == 120
+                  && afterRstPcSnap.paramValue(atc1::ParamId::PatchVolume) == 42
+                  && headless.midiCc().hasOverride("vcf_cutoff")
+                  && headless.midiCc().hasOverride("patch_vol"),
+                  "CC 121 (MIDI 1.0 RP-015) preserves CC 105 / CC 7 overrides instead of wiping them");
+            headless.midiCc().clearOverride("vcf_cutoff");
+            headless.midiCc().clearOverride("patch_vol");
+            pumpAudio(headless, 1, 256);
+            check(headless.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == expectedPc10Cut
+                  && headless.getUiSnapshot().paramValue(atc1::ParamId::PatchVolume) == expectedPc10Vol,
+                  "Clearing runtime CC overrides restores PC patch APVTS values (never baked overrides)");
 
             // Headless audio-thread Live SysEx -> CC 102 override -> CC 121 BEFORE getUiSnapshot()
             // must restore to the Live SysEx patch's silent Mix1=0, NOT stale pre-SysEx APVTS Mix1=120!
@@ -720,7 +743,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                 silentSyx.set(atc1::ParamId::VcfCutoff, 110);
                 silentSyx.set(atc1::ParamId::Env2Attack, 0);
                 silentSyx.set(atc1::ParamId::Env2Sustain, 127);
-                const auto silentSyxVec = atc1::encodeSingleSysex(silentSyx, 2, 78);
+                const auto silentSyxVec = atc1::encodeSingleSysex(silentSyx);
 
                 juce::MidiBuffer syxThenCc;
                 syxThenCc.addEvent(juce::MidiMessage::createSysExMessage(silentSyxVec.data() + 1, static_cast<int>(silentSyxVec.size() - 2)), 0);
@@ -728,12 +751,16 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                 syxThenCc.addEvent(juce::MidiMessage::controllerEvent(1, 102, 120), 4);
                 const auto loudOverride = pumpAudio(headless, 6, 256, &syxThenCc);
 
-                // Deliberately do NOT call getUiSnapshot() before CC 121!
+                // Deliberately do NOT call getUiSnapshot() before checking CC 121 & clearing override!
                 juce::MidiBuffer headlessRst;
                 headlessRst.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 0);
-                const auto silentRestored = pumpAudio(headless, 8, 256, &headlessRst);
+                const auto afterCc121 = pumpAudio(headless, 4, 256, &headlessRst);
+                check(afterCc121.rms > 0.02, "Headless CC 121 (RP-015) preserves CC 102 override");
+
+                headless.midiCc().clearOverride("mix_1");
+                const auto silentRestored = pumpAudio(headless, 8, 256);
                 check(loudOverride.rms > 0.02 && silentRestored.rms < 0.002,
-                      "Headless CC 121 before UI poll restores audio-thread Live SysEx Mix1=0, not stale APVTS Mix1=120");
+                      "Clearing mix_1 override before UI poll restores audio-thread Live SysEx Mix1=0, not stale APVTS");
                 headless.uiPanic();
                 pumpAudio(headless, 2, 256);
             }
@@ -742,7 +769,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
             atc1::Patch liveSyx = atc1::makeInitPatch(3);
             liveSyx.set(atc1::ParamId::VcfCutoff, 117);
             liveSyx.set(atc1::ParamId::VcfResonance, 83);
-            const auto syxVec = atc1::encodeSingleSysex(liveSyx, 3, 7);
+            const auto syxVec = atc1::encodeSingleSysex(liveSyx);
             check(syxVec[5] == 0x00u && syxVec[8] == 0x01u,
                   "Live SysEx uses verified official Studio Electronics 00 00 00 01 single-patch header");
             juce::MidiBuffer syxIn;
@@ -751,8 +778,9 @@ void runAllUiInvariants(const juce::File& tempStorage) {
             const auto syxSnap = headless.getUiSnapshot();
             check(syxSnap.paramValue(atc1::ParamId::VcfCutoff) == 117
                   && syxSnap.paramValue(atc1::ParamId::VcfResonance) == 83
-                  && syxSnap.paramValue(atc1::ParamId::CartridgeType) == 3,
-                  "Live incoming official 00 00 00 01 MIDI SysEx reconciles into APVTS & UiSnapshot");
+                  && syxSnap.paramValue(atc1::ParamId::CartridgeType) == 3
+                  && syxSnap.patchName == "Live SysEx",
+                  "Live incoming official 00 00 00 01 MIDI SysEx reconciles into APVTS & names patch 'Live SysEx'");
 
 #if JUCE_MAC
             // Live macOS CoreMIDI virtual-endpoint SysEx loopback (74-byte single + 8,202-byte bank).
@@ -785,7 +813,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                         atc1::Patch cmPatch = atc1::makeInitPatch(1);
                         cmPatch.set(atc1::ParamId::VcfCutoff, 91);
                         cmPatch.set(atc1::ParamId::SemFilterMode, 1); // BP via byte 56
-                        const auto cmSingle = atc1::encodeSingleSysex(cmPatch, 1, 0);
+                        const auto cmSingle = atc1::encodeSingleSysex(cmPatch);
                         vOut->sendMessageNow(juce::MidiMessage(cmSingle.data(), static_cast<int>(cmSingle.size())));
 
                         std::array<atc1::Patch, atc1::kBankPatchCount> cmBank{};
@@ -875,9 +903,24 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                       "ZIP import skips __MACOSX AppleDouble entries and auditions nested valid .syx");
             }
 
-            // Armed SAVE + EXIT/BANK emits authentic 8,202-byte F0 00 00 4D 02 00 ... F7 SysEx dump!
+            // Armed SAVE + EXIT/BANK only cancels SAVE; Hold SAVE + EXIT/BANK emits 8,202-byte bank SysEx.
             headless.uiPressPad(atc1::PadSave);
             headless.uiPressPad(atc1::PadExitBank);
+            {
+                juce::AudioBuffer<float> txAudio(2, 256);
+                txAudio.clear();
+                juce::MidiBuffer txMidi;
+                headless.processBlock(txAudio, txMidi);
+                bool gotUnexpected = false;
+                for (const auto meta : txMidi) {
+                    if (meta.getMessage().isSysEx()) gotUnexpected = true;
+                }
+                check(!gotUnexpected && !headless.getUiSnapshot().saveArmed,
+                      "Armed SAVE + EXIT/BANK cancels SAVE without dumping bank SysEx");
+            }
+            headless.uiSetHoldSave(true);
+            headless.uiPressPad(atc1::PadExitBank);
+            headless.uiSetHoldSave(false);
             juce::AudioBuffer<float> txAudio(2, 256);
             txAudio.clear();
             juce::MidiBuffer txMidi;
@@ -891,7 +934,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                     gotBankSyx = true;
                 }
             }
-            check(gotBankSyx, "Armed SAVE + EXIT/BANK emits authentic 8,202-byte 00 00 4D bank SysEx");
+            check(gotBankSyx, "Hold SAVE + EXIT/BANK emits authentic 8,202-byte 00 00 4D bank SysEx");
 
             // Deck 4 GLOBAL & SYSEX "SYX DUMP" button emits authentic 8,202-byte bank SysEx via MouseEvent!
             {
@@ -1018,16 +1061,18 @@ void runAllUiInvariants(const juce::File& tempStorage) {
 
                 juce::MidiBuffer rstCc;
                 rstCc.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 0);
-                const auto restoredStats = pumpAudio(headless, 8, 256, &rstCc);
+                pumpAudio(headless, 4, 256, &rstCc);
                 const auto rstSnap = headless.getUiSnapshot();
-                check(restoredStats.rms > 0.02
-                      && rstSnap.paramValue(atc1::ParamId::GlideTime) == 12
-                      && rstSnap.paramValue(atc1::ParamId::PatchVolume) == 110
-                      && rstSnap.paramValue(atc1::ParamId::GlideOn) == 0
-                      && !headless.midiCc().hasOverride("glide_time")
-                      && !headless.midiCc().hasOverride("patch_vol")
-                      && !headless.midiCc().hasOverride("glide_on"),
-                      "CC 121 cleanly resets fallback CC 5/7/65 overrides in both engine and UiSnapshot");
+                check(rstSnap.paramValue(atc1::ParamId::GlideTime) == 91
+                      && rstSnap.paramValue(atc1::ParamId::PatchVolume) == 0
+                      && rstSnap.paramValue(atc1::ParamId::GlideOn) == 1
+                      && headless.midiCc().hasOverride("glide_time")
+                      && headless.midiCc().hasOverride("patch_vol")
+                      && headless.midiCc().hasOverride("glide_on"),
+                      "CC 121 (RP-015) preserves fallback CC 5/7/65 overrides");
+                headless.midiCc().clearOverride("patch_vol");
+                headless.midiCc().clearOverride("glide_on");
+                pumpAudio(headless, 1, 256);
 
                 // Direct UI edit clears fallback override cleanly without snap-back.
                 juce::MidiBuffer cc5Only;
@@ -1127,8 +1172,8 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                     loudP.set(atc1::ParamId::Env2Attack, 0);
                     loudP.set(atc1::ParamId::Env2Sustain, 127);
 
-                    const auto silentBytes = atc1::encodeSingleSysex(silentP, 0, 1);
-                    const auto loudBytes = atc1::encodeSingleSysex(loudP, 0, 2);
+                    const auto silentBytes = atc1::encodeSingleSysex(silentP);
+                    const auto loudBytes = atc1::encodeSingleSysex(loudP);
 
                     std::atomic<bool> stopClobber{ false };
                     std::thread clobberReader([&]() {
@@ -1165,6 +1210,145 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                 const auto overSnap = headless.getUiSnapshot();
                 check(overSnap.activeBank == (39 % 4) && overSnap.activeSlot == 79,
                       "Overflow triple buffer preserves exact 40th headless Program Change beyond FIFO capacity");
+            }
+
+            // 3e. Startup mode, latency/tail, global params, CC 1 remap, CC 123 sustain, 0xF8 LED, Compare, User Bank PC, lossless 512.
+            {
+                OpenAMAtc1Processor fresh;
+                fresh.setTestStorageFolder(tempStorage);
+                fresh.prepareToPlay(48000.0, 256);
+                check(fresh.getUiSnapshot().selectedPad == atc1::PadExitBank,
+                      "Processor starts in Patch Play Mode (PadExitBank)");
+                check(fresh.getLatencySamples() > 0 && std::abs(fresh.getTailLengthSeconds() - 15.0) < 1e-6,
+                      "Reports positive oversampler latency and 15.0 s tail length");
+
+                // OctaveTranspose is per-patch; PatchVolume is global.
+                fresh.uiSelectProgram(0, 0);
+                fresh.uiSetParam(atc1::ParamId::PatchVolume, 73);
+                fresh.uiSetParam(atc1::ParamId::OctaveTranspose, -1);
+                fresh.uiSelectProgram(0, 1);
+                const auto gSnap = fresh.getUiSnapshot();
+                check(gSnap.paramValue(atc1::ParamId::PatchVolume) == 73
+                      && gSnap.paramValue(atc1::ParamId::OctaveTranspose) != -1,
+                      "PatchVolume is global while OctaveTranspose is per-patch");
+
+                // Double-press SAVE returns to PadExitBank; Compare toggles edited vs base.
+                fresh.uiPressPad(atc1::PadVcfFreq);
+                const int origCut = fresh.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff);
+                const int newCut = (origCut + 20) % 128;
+                fresh.uiSetParam(atc1::ParamId::VcfCutoff, newCut);
+                check(fresh.getUiSnapshot().isEdited, "Editing a non-global param sets isEdited");
+                fresh.uiToggleCompareOrMidiCh();
+                check(fresh.getUiSnapshot().compareActive
+                      && fresh.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == origCut,
+                      "Compare toggle restores base patch value");
+                fresh.uiToggleCompareOrMidiCh();
+                check(!fresh.getUiSnapshot().compareActive
+                      && fresh.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == newCut,
+                      "Second Compare toggle restores edited value");
+                fresh.uiPressPad(atc1::PadSave);
+                fresh.uiPressPad(atc1::PadSave);
+                check(fresh.getUiSnapshot().selectedPad == atc1::PadExitBank && !fresh.getUiSnapshot().isEdited,
+                      "Double-press SAVE saves to User Bank and returns to Patch Play Mode");
+
+                // Remapped CC 1 does not double-route into Mod Wheel.
+                fresh.midiCc().assignCc("vcf_res", 1);
+                juce::MidiBuffer cc1Buf;
+                cc1Buf.addEvent(juce::MidiMessage::controllerEvent(1, 1, 100), 0);
+                pumpAudio(fresh, 2, 256, &cc1Buf);
+                check(fresh.getUiSnapshot().paramValue(atc1::ParamId::VcfResonance) == 100
+                      && fresh.modWheelNow() < 0.01f,
+                      "Remapped CC 1 updates target without double-routing to Mod Wheel");
+                fresh.midiCc().assignCc("vcf_res", 106);
+
+                // CC 123 respects sustain pedal; CC 120 kills audio.
+                fresh.uiInitPatch();
+                fresh.uiSetParam(atc1::ParamId::Env2Attack, 0);
+                fresh.uiSetParam(atc1::ParamId::Env2Sustain, 127);
+                fresh.uiSetParam(atc1::ParamId::Env2Release, 0);
+                juce::MidiBuffer sus123;
+                sus123.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 0);
+                sus123.addEvent(juce::MidiMessage::noteOn(1, 60, juce::uint8(110)), 2);
+                sus123.addEvent(juce::MidiMessage::controllerEvent(1, 123, 0), 8);
+                const auto rms123 = pumpAudio(fresh, 6, 256, &sus123);
+                check(fresh.heldNotesLo() == 0 && rms123.rms > 0.01,
+                      "CC 123 clears held notes while keeping sustain-held audio sounding");
+                juce::MidiBuffer kill120;
+                kill120.addEvent(juce::MidiMessage::controllerEvent(1, 120, 0), 0);
+                pumpAudio(fresh, 2, 256, &kill120);
+                const auto rms120 = pumpAudio(fresh, 4, 256);
+                check(rms120.rms < 0.002, "CC 120 silences audio even with sustain held");
+
+                // 0xF8 MIDI clock does not light the MIDI LED.
+                pumpAudio(fresh, 30, 256); // wait > 80 ms for LED countdown to expire
+                juce::MidiBuffer clkBuf;
+                clkBuf.addEvent(juce::MidiMessage::midiClock(), 0);
+                pumpAudio(fresh, 1, 256, &clkBuf);
+                check(!fresh.getUiSnapshot().midiLedLit, "0xF8 MIDI clock does not light MIDI LED");
+
+                // User Bank Program Change (CC 0=0, CC 32=4, PC 0).
+                const int uCount = fresh.getBankPatchCount(OpenAMAtc1Processor::kUserBankIndex);
+                if (uCount > 0) {
+                    pumpAudio(fresh, 1, 256); // sync pendingUserBank_
+                    juce::MidiBuffer uPc;
+                    uPc.addEvent(juce::MidiMessage::controllerEvent(1, 0, 0), 0);
+                    uPc.addEvent(juce::MidiMessage::controllerEvent(1, 32, 4), 2);
+                    uPc.addEvent(juce::MidiMessage::programChange(1, 0), 4);
+                    pumpAudio(fresh, 1, 256, &uPc);
+                    check(fresh.getUiSnapshot().activeBank == OpenAMAtc1Processor::kUserBankIndex,
+                          "Program Change with CC 32 = 4 addresses User Bank on audio thread");
+                }
+
+                // Lossless export round-trip across all 512 embedded factory patches (no byte mutated by load + flush).
+                {
+                    int losslessFails = 0;
+                    const std::array<const char*, 4> bankFiles = {{
+                        "presets/atc1_factory_1998_bank1.syx",
+                        "presets/atc1_factory_1998_bank2.syx",
+                        "presets/atc1_factory_1998_bank3.syx",
+                        "presets/atc1_factory_1998_bank4.syx"
+                    }};
+                    const auto cwd = juce::File::getCurrentWorkingDirectory();
+                    for (int b = 0; b < 4; ++b) {
+                        const auto f = cwd.getChildFile(bankFiles[size_t(b)]);
+                        if (!f.existsAsFile()) continue;
+                        juce::MemoryBlock origMb;
+                        f.loadFileAsData(origMb);
+                        std::vector<atc1::Patch> origPatches;
+                        atc1::parseSysexStream(static_cast<const uint8_t*>(origMb.getData()), origMb.getSize(), origPatches);
+                        if (origPatches.size() != atc1::kBankPatchCount) continue;
+                        fresh.uiSelectProgram(b, 0);
+                        fresh.flushDirtyApvtsToPatch();
+                        const auto expFile = tempStorage.getChildFile("lossless_b" + juce::String(b) + ".syx");
+                        juce::String cav;
+                        fresh.exportCurrentBankSysex(expFile, cav);
+                        juce::MemoryBlock expMb;
+                        expFile.loadFileAsData(expMb);
+                        if (expMb != origMb) ++losslessFails;
+                    }
+                    // Also check P504 (Bank 4 slot 119, raw[55]=127) and a sample of patches directly via uiSelectProgram + export.
+                    const auto b4File = cwd.getChildFile(bankFiles[3]);
+                    if (b4File.existsAsFile()) {
+                        juce::MemoryBlock b4Mb;
+                        b4File.loadFileAsData(b4Mb);
+                        std::vector<atc1::Patch> b4Patches;
+                        atc1::parseSysexStream(static_cast<const uint8_t*>(b4Mb.getData()), b4Mb.getSize(), b4Patches);
+                        for (int slot : { 0, 119, 120, 127 }) {
+                            fresh.uiSelectProgram(3, slot);
+                            fresh.flushDirtyApvtsToPatch();
+                            const auto singleFile = tempStorage.getChildFile("lossless_s" + juce::String(slot) + ".syx");
+                            juce::String cav;
+                            fresh.exportCurrentPatchSysex(singleFile, cav);
+                            juce::MemoryBlock sMb;
+                            singleFile.loadFileAsData(sMb);
+                            std::vector<atc1::Patch> decS;
+                            atc1::parseSysexStream(static_cast<const uint8_t*>(sMb.getData()), sMb.getSize(), decS);
+                            if (decS.size() != 1 || decS[0].raw != b4Patches[size_t(slot)].raw) ++losslessFails;
+                        }
+                    }
+                    check(losslessFails == 0,
+                          "Embedded factory banks & P504/P505 (raw[55]=127) survive load + flush + export bit-for-bit");
+                }
             }
         }
     }

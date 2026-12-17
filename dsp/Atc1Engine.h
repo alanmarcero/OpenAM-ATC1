@@ -47,12 +47,37 @@ public:
     bool isActive() const noexcept { return stage_ != Stage::Idle; }
     double currentValue() const noexcept { return value_; }
 
-    // Time mapping: 0..127 -> 1 ms .. 15 s exponential curve (ATC-1 manual p. ii).
+    // Time mapping: 0..127 -> 1 ms .. 15 s (ATC-1 manual p. ii), anchored to ATC-1 demo measurements
+    // (19:50ms, 30:155ms, 35:180ms, 42:230ms, 45:245ms, 58:1.10s) and shaped with OpenAM-01 decayTau on [58..127].
     static double paramToSeconds(int val0to127) {
         static const std::array<double, 128> lut = [] {
+            static constexpr double kShDec[33] = {
+                0.0014, 0.0278, 0.0376, 0.0471, 0.0563, 0.0692, 0.0850, 0.1034, 0.1264,
+                0.1597, 0.2049, 0.2828, 0.3646, 0.3993, 0.4306, 0.4678, 0.5100, 0.5572,
+                0.6087, 0.6673, 0.7316, 0.8149, 0.9089, 1.0137, 1.1306, 1.2688, 1.4247,
+                1.5999, 1.7965, 2.1155, 2.5056, 2.9677, 3.5150
+            };
+            auto shAt = [](double idx) {
+                const double p = std::clamp(idx / 127.0, 0.0, 1.0) * 32.0;
+                const int i0 = std::min(31, int(p));
+                const double f = p - double(i0);
+                return kShDec[i0] + f * (kShDec[i0 + 1] - kShDec[i0]);
+            };
+            static constexpr int kAx[7] = { 0, 19, 30, 35, 42, 45, 58 };
+            static constexpr double kAy[7] = { 0.001, 0.050, 0.155, 0.180, 0.230, 0.245, 1.100 };
+            const double logSh58 = std::log(shAt(58.0));
+            const double logSh127 = std::log(shAt(127.0));
             std::array<double, 128> a{};
             for (int i = 0; i < 128; ++i) {
-                a[static_cast<size_t>(i)] = 0.001 * std::pow(15000.0, double(i) / 127.0);
+                if (i >= 58) {
+                    const double u = (std::log(shAt(double(i))) - logSh58) / (logSh127 - logSh58);
+                    a[static_cast<size_t>(i)] = std::exp(std::log(1.100) + u * (std::log(15.0) - std::log(1.100)));
+                    continue;
+                }
+                int seg = 0;
+                while (seg < 5 && i > kAx[seg + 1]) ++seg;
+                const double u = double(i - kAx[seg]) / double(kAx[seg + 1] - kAx[seg]);
+                a[static_cast<size_t>(i)] = std::exp(std::log(kAy[seg]) + u * (std::log(kAy[seg + 1]) - std::log(kAy[seg])));
             }
             return a;
         }();
@@ -115,54 +140,95 @@ private:
 
 class Atc1Lfo {
 public:
-    void setSampleRate(double sr) { sampleRate_ = std::max(8000.0, sr); }
+    void setSampleRate(double sr) {
+        sampleRate_ = std::max(8000.0, sr);
+        // Sample-rate-invariant ~110 Hz LPF noise (exact discrete variance match, OpenAM-01 convention).
+        nzAlpha_ = 1.0 - std::exp(-2.0 * kPi * 110.0 / sampleRate_);
+        nzScale_ = std::sqrt(0.12472 * (2.0 - nzAlpha_) / std::max(nzAlpha_, 1e-6));
+    }
     void reset(uint32_t seed = 0x51A7C1u) {
         phase_ = 0.0;
         heldSample_ = 0.0;
+        nzState_ = 0.0;
         rng_ = seed;
     }
     void keyReset() {
         phase_ = 0.0;
         heldSample_ = nextNoise();
     }
+    void setPhase(double phase01) noexcept {
+        phase_ = phase01 - std::floor(phase01);
+    }
 
-    // ATC-1 manual p. ii: LFO frequency range 0.1 Hz .. 50 Hz.
-    static double rateParamToHz(int rate0to127) {
+    // ATC-1 manual p. ii (0.1..50 Hz), anchored to P409 r=18 -> 3.47 Hz and shaped with OpenAM-01 lfoHz.
+    static double rateParamToHz(double rate0to127) {
         static const std::array<double, 128> lut = [] {
+            static constexpr double kShOrig[33] = {
+                0.075, 0.098, 0.128, 0.166, 0.218, 0.289, 0.385, 0.496, 0.676, 0.918, 1.236,
+                1.643, 2.156, 2.780, 3.523, 4.379, 5.339, 6.378, 7.476, 8.600, 9.719, 10.813,
+                11.873, 12.915, 13.946, 15.010, 16.177, 17.564, 19.281, 21.566, 24.692, 29.190, 35.864
+            };
+            auto shAt = [](double idx) {
+                const double p = std::clamp(idx / 127.0, 0.0, 1.0) * 32.0;
+                const int i0 = std::min(31, int(p));
+                const double f = p - double(i0);
+                return kShOrig[i0] + f * (kShOrig[i0 + 1] - kShOrig[i0]);
+            };
+            const double log0 = std::log(shAt(0.0));
+            const double log18 = std::log(shAt(18.0));
+            const double log127 = std::log(shAt(127.0));
             std::array<double, 128> a{};
             for (int i = 0; i < 128; ++i) {
-                a[static_cast<size_t>(i)] = 0.1 * std::pow(500.0, double(i) / 127.0);
+                const double ls = std::log(shAt(double(i)));
+                if (i <= 18) {
+                    const double u = (ls - log0) / (log18 - log0);
+                    a[static_cast<size_t>(i)] = std::exp(std::log(0.10) + u * (std::log(3.47) - std::log(0.10)));
+                    continue;
+                }
+                const double u = (ls - log18) / (log127 - log18);
+                a[static_cast<size_t>(i)] = std::exp(std::log(3.47) + u * (std::log(50.0) - std::log(3.47)));
             }
             return a;
         }();
-        return lut[static_cast<size_t>(std::clamp(rate0to127, 0, 127))];
+        const double c = std::clamp(std::isfinite(rate0to127) ? rate0to127 : 0.0, 0.0, 127.0);
+        const int i0 = std::min(126, int(c));
+        const double f = c - double(i0);
+        return lut[static_cast<size_t>(i0)] + f * (lut[static_cast<size_t>(i0 + 1)] - lut[static_cast<size_t>(i0)]);
+    }
+    static double rateParamToHz(int rate0to127) { return rateParamToHz(double(rate0to127)); }
+
+    static double beatsPerCycle(int divIdx) noexcept {
+        static constexpr double kBeatsPerCycle[9] = {
+            1.0, 4.0, 2.0, 1.0, 2.0 / 3.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0
+        };
+        return kBeatsPerCycle[static_cast<size_t>(std::clamp(divIdx, 1, 8))];
     }
 
     // ATC-1 manual p. 13: 8 MIDI clock sync beat divisions (1..8; 0 = Free).
     static double clockDivisionToHz(int divIdx, double bpm) {
-        static constexpr double kBeatsPerCycle[9] = {
-            1.0, 4.0, 2.0, 1.0, 2.0 / 3.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0
-        };
-        const int d = std::clamp(divIdx, 1, 8);
         const double safeBpm = std::clamp(bpm, 20.0, 300.0);
-        return (safeBpm / 60.0) / kBeatsPerCycle[static_cast<size_t>(d)];
+        return (safeBpm / 60.0) / beatsPerCycle(divIdx);
     }
 
-    double process(double freqHz, int wave) {
+    double process(double freqHz, int wave, bool invert = false) {
         const double inc = std::clamp(freqHz / sampleRate_, 1e-7, 0.45);
+        const double ph = phase_;
         phase_ += inc;
         if (phase_ >= 1.0) {
             phase_ -= std::floor(phase_);
             heldSample_ = nextNoise();
         }
-        // 0=Tri, 1=Sqr, 2=SawUp, 3=SawDown, 4=Noise, 5=Random(S&H)
-        if (wave == 1) return phase_ < 0.5 ? 1.0 : -1.0;
-        if (wave == 2) return 2.0 * phase_ - 1.0;
-        if (wave == 3) return 1.0 - 2.0 * phase_;
-        if (wave == 4) return nextNoise();
-        if (wave == 5) return heldSample_;
-        // Triangle (0)
-        return phase_ < 0.5 ? (4.0 * phase_ - 1.0) : (3.0 - 4.0 * phase_);
+        if (wave == 4) {
+            nzState_ = flushDenorm(nzState_ + (nextNoise() * nzScale_ - nzState_) * nzAlpha_);
+        }
+        // 0=Tri (starts at 0.0), 1=Sqr, 2=SawUp, 3=SawDown, 4=Noise, 5=Random(S&H)
+        double out = ph < 0.25 ? (4.0 * ph) : (ph < 0.75 ? (2.0 - 4.0 * ph) : (4.0 * ph - 4.0));
+        if (wave == 1) out = ph < 0.5 ? 1.0 : -1.0;
+        if (wave == 2) out = 2.0 * ph - 1.0;
+        if (wave == 3) out = 1.0 - 2.0 * ph;
+        if (wave == 4) out = std::clamp(nzState_ * 1.6, -1.0, 1.0);
+        if (wave == 5) out = heldSample_;
+        return invert ? -out : out;
     }
 
 private:
@@ -176,6 +242,9 @@ private:
     double sampleRate_ = 48000.0;
     double phase_ = 0.0;
     double heldSample_ = 0.0;
+    double nzAlpha_ = 0.014;
+    double nzScale_ = 4.2;
+    double nzState_ = 0.0;
     uint32_t rng_ = 0x51A7C1u;
 };
 
@@ -187,7 +256,9 @@ public:
 
     void prepare(double sampleRate);
     void reset();
-    void panic();
+    void allNotesOff(); // MIDI CC 123 (releases physically held notes, respects sustain)
+    void panic();       // MIDI CC 120 (hard-silences voices and clears sustain)
+    int latencySamples() const noexcept { return filters_.latencySamples(); }
 
     void loadPatch(const Patch& patch, bool resetEnvelopes = false);
     void setParam(ParamId id, int val);
@@ -201,6 +272,8 @@ public:
     void setSustainPedal(bool down);
     void resetAllControllers(); // MIDI CC 121
     void setHostTempo(double bpm);
+    void setHostTransport(bool playing, double ppq, double bpm);
+    void onMidiClockTick();
 
     // Renders mono synth + optional external mono/summed audio input into stereo float outputs.
     void processBlock(float* outL, float* outR, const float* extIn, int numSamples, float masterGain = 1.0f);
@@ -225,14 +298,22 @@ private:
     };
 
     int selectPriorityNote() const;
-    void applyNoteSelection(int prevNote, bool isFreshKeyOn);
+    int selectEvictNote() const;
+    void applyNoteSelection(int prevNote, bool isFreshKeyOn, bool wasSustainedOnly);
+    void snapVoiceSmoothers();
     void updateHeldMasks();
 
     double processOneSample(double extSample);
 
     double sampleRate_ = 48000.0;
     double noiseSrScale_ = 1.0;
+    double noiseLpAlpha_ = 0.8;
+    double noiseLp1_ = 0.0;
+    double noiseLp2_ = 0.0;
     std::array<int, kParamCount> params_{};
+    bool lfo1Invert_ = false;
+    bool lfo2Invert_ = false;
+    bool legatoGlide_ = false;
     FilterCartridgeBank filters_;
     ExpAdsr env1_;
     ExpAdsr env2_;
@@ -240,7 +321,8 @@ private:
     Atc1Lfo lfo1_;
     Atc1Lfo lfo2_;
 
-    std::array<HeldNote, 16> noteStack_{};
+    // Hardware ATC-1 holds an 8-note mono stack.
+    std::array<HeldNote, 8> noteStack_{};
     int noteCount_ = 0;
     uint32_t noteOrderCounter_ = 0;
     int currentNote_ = 60;
@@ -249,21 +331,27 @@ private:
     bool sustainDown_ = false;
     bool hasPlayedNote_ = false;
 
+    double glideRampPitch_ = 60.0;
     double glidePitch_ = 60.0;
     double targetPitch_ = 60.0;
+    double glideLagAlpha_ = 0.0036; // tau = 5.7 ms baseline lag when GlideOn=1
 
-    // VCO phases & deterministic thermal drift.
+    // VCO phases & slow random-walk thermal drift (OpenAM-01 convention, deterministically seeded).
     double osc1Phase_ = 0.0;
     double osc2Phase_ = 0.0;
     double osc2SyncBlep_ = 0.0;
     bool osc2SyncSkip_ = false;
-    int cachedGlideTime_ = -1;
-    double cachedGlideAlpha_ = 0.0;
-    double driftPhase1_ = 0.0;
-    double driftPhase2_ = 1.7;
+    double drift1_ = 0.0;
+    double drift1Target_ = 0.0;
+    int drift1Count_ = 0;
+    double drift2_ = 0.0;
+    double drift2Target_ = 0.0;
+    int drift2Count_ = 0;
+    double driftAlpha_ = 0.00005;
+    uint32_t driftRng_ = 0x5E0A7C1Du;
     uint32_t noiseRng_ = 0xA7C1CAFEu;
 
-    // Smoothers for zipper-free performance controllers.
+    // Smoothers for zipper-free performance controllers & voice parameters.
     double pitchBendTarget_ = 0.0;
     double pitchBendSmooth_ = 0.0;
     double modWheelTarget_ = 0.0;
@@ -271,7 +359,31 @@ private:
     double aftertouchTarget_ = 0.0;
     double aftertouchSmooth_ = 0.0;
     double ctrlSmoothCoeff_ = 0.002;
+    double paramSmoothCoeff_ = 0.007;
+    double cutSmoothCoeff_ = 0.004;
+    double mix1Smooth_ = 110.0;
+    double mix2Smooth_ = 90.0;
+    double noiseSmooth_ = 0.0;
+    double extInSmooth_ = 0.0;
+    double extThruSmooth_ = 0.0;
+    double cutSmooth_ = 84.0;
+    double resSmooth_ = 24.0;
+    double volSmooth_ = 116.0;
+    bool smoothersValid_ = false;
+
+    // Shared 2nd-order output AC-coupling HPF (~4.7 Hz, matching hardware 4.2-5.3 Hz undershoot).
+    double outHpCoeff_ = 0.9994;
+    double outHpX1_ = 0.0;
+    double outHpY1_ = 0.0;
+    double outHpX2_ = 0.0;
+    double outHpY2_ = 0.0;
+
+    // Host transport & external MIDI clock (0xF8) tracking for LFO 2 sync.
     double hostBpm_ = 120.0;
+    uint64_t sampleCounter_ = 0;
+    uint64_t lastMidiClkSample_ = 0;
+    bool hasMidiClk_ = false;
+    uint32_t midiClkTicks_ = 0;
 
     // Telemetry
     double lastCutoffHz_ = 2000.0;

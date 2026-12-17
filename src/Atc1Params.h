@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 namespace atc1 {
@@ -204,12 +205,12 @@ inline constexpr const char* kGroupNames[static_cast<size_t>(GroupId::Count)] = 
 };
 
 inline constexpr const char* kCartridgeShort[4] = { "MINI", "SEM", "303", "2600" };
-inline constexpr const char* kCartridgeNeutral[4] = { "24dB", "SVF", "DIOD", "ARP" };
+inline constexpr const char* kCartridgeNeutral[4] = { "24dB", "SVF", "DIOD", "OTA4" };
 inline constexpr const char* kCartridgeLong[4] = {
     "MINI (24 dB Ladder)", "S.E.M. (12 dB SVF)", "303 (18 dB Diode)", "2600 (24 dB 4075)"
 };
 inline constexpr const char* kCartridgeNeutralLong[4] = {
-    "24dB Ladder", "12dB SVF", "18dB Diode", "24dB ARP"
+    "24dB Ladder", "12dB SVF", "18dB Diode", "24dB OTA"
 };
 
 inline const char* cartridgeShortLabel(int idx) {
@@ -324,14 +325,14 @@ inline const std::array<ParamSpec, kParamCount>& allParams() {
         { ParamId::ExtInLevel, "ext_in_lvl",  GroupId::Mixer, SectionId::Blue,   "External In Level", "EXT IN", kNoCc, 0, 127, 0, false, kCartAll, ControlKind::Knob, ParamFormat::Unipolar127 },
         { ParamId::ExtInThru,  "ext_in_thru", GroupId::Mixer, SectionId::Blue,   "External In Gate",  "EXT GATE", kNoCc, 0, 1, 0, false, kCartAll, ControlKind::Toggle, ParamFormat::OnOff },
         { ParamId::XModDest,   "xmod_dest",   GroupId::Mixer, SectionId::Yellow, "X-Mod Routing",     "X-MOD", kNoCc, 0, 3, 0, false, kCartAll, ControlKind::Segmented, ParamFormat::XModDest },
-        { ParamId::XModAmount, "xmod_amt",    GroupId::Mixer, SectionId::Yellow, "X-Mod Amount",      "X AMT", kNoCc, 0, 127, 0, false, kCartAll, ControlKind::Knob, ParamFormat::Unipolar127 },
+        { ParamId::XModAmount, "xmod_amt",    GroupId::Mixer, SectionId::Yellow, "X-Mod Amount",      "X AMT", 74, 0, 127, 0, false, kCartAll, ControlKind::Knob, ParamFormat::Unipolar127 },
         // CARTRIDGE & VCF (6)
         { ParamId::CartridgeType, "cartridge",  GroupId::Vcf, SectionId::Blue, "Filter Cartridge",  "FILTER", kNoCc, 0, 3, 0, false, kCartAll, ControlKind::Segmented, ParamFormat::Cartridge },
         { ParamId::VcfCutoff,     "vcf_cutoff", GroupId::Vcf, SectionId::Blue, "VCF Cutoff Freq",   "CUTOFF", 105, 0, 127, 84, false, kCartAll, ControlKind::Knob, ParamFormat::Unipolar127 },
         { ParamId::VcfResonance,  "vcf_res",    GroupId::Vcf, SectionId::Blue, "VCF Resonance",     "RESO",   106, 0, 127, 24, false, kCartAll, ControlKind::Knob, ParamFormat::Unipolar127 },
         { ParamId::VcfKeytrack,   "vcf_track",  GroupId::Vcf, SectionId::Blue, "VCF Key Tracking",  "TRACK",  kNoCc, 0, 127, 64, false, kCartAll, ControlKind::Knob, ParamFormat::Unipolar127 },
-        { ParamId::SemFilterMode, "sem_mode",   GroupId::Vcf, SectionId::Blue, "SEM Filter Mode",   "SEM",    kNoCc, 0, 3, 0, false, kCartSem, ControlKind::Segmented, ParamFormat::SemMode },
-        { ParamId::Accent303,     "accent_303", GroupId::Vcf, SectionId::Blue, "303 Accent Macro",  "ACCENT", 119, 0, 127, 0, false, kCart303, ControlKind::Knob, ParamFormat::Unipolar127 },
+        { ParamId::SemFilterMode, "sem_mode",   GroupId::Vcf, SectionId::Blue, kTrademarkFree ? "SVF Filter Mode" : "SEM Filter Mode",   kTrademarkFree ? "SVF" : "SEM",    kNoCc, 0, 3, 0, false, kCartSem, ControlKind::Segmented, ParamFormat::SemMode },
+        { ParamId::Accent303,     "accent_303", GroupId::Vcf, SectionId::Blue, kTrademarkFree ? "Diode Accent Macro" : "303 Accent Macro",  "ACCENT", 119, 0, 127, 0, false, kCart303, ControlKind::Knob, ParamFormat::Unipolar127 },
         // ENV 1 - VCF (7)
         { ParamId::Env1Amount,  "env1_amt", GroupId::Env1, SectionId::SageGreen, "ENV 1 VCF Amount", "AMT", 107, 0, 127, 52, false, kCartAll, ControlKind::Knob, ParamFormat::Unipolar127 },
         { ParamId::Env1Attack,  "env1_atk", GroupId::Env1, SectionId::SageGreen, "ENV 1 Attack",     "ATK", 108, 0, 127,  0, false, kCartAll, ControlKind::Knob, ParamFormat::Unipolar127 },
@@ -383,7 +384,7 @@ inline const std::array<ParamSpec, kParamCount>& allParams() {
         // GLOBAL (3)
         { ParamId::MasterTune,      "master_tune", GroupId::Global, SectionId::Orange,   "Master Tune",      "TUNE",    kNoCc, -50, 50, 0, true, kCartAll, ControlKind::Knob, ParamFormat::MasterCents },
         { ParamId::OctaveTranspose, "oct_trans",   GroupId::Global, SectionId::Orange,   "Octave Transpose", "OCT",     kNoCc, -1, 1, 0, true, kCartAll, ControlKind::Segmented, ParamFormat::OctaveTrans },
-        { ParamId::MidiChannel,     "midi_ch",     GroupId::Global, SectionId::CoralRed, "MIDI Channel",     "MIDI CH", kNoCc, 0, 16, 0, false, kCartAll, ControlKind::Menu, ParamFormat::MidiCh }
+        { ParamId::MidiChannel,     "midi_ch",     GroupId::Global, SectionId::CoralRed, "MIDI Channel",     "MIDI CH", kNoCc, 0, 16, 1, false, kCartAll, ControlKind::Menu, ParamFormat::MidiCh }
     }};
     return kSpecs;
 }
@@ -392,11 +393,20 @@ inline const ParamSpec& spec(ParamId id) {
     return allParams()[static_cast<size_t>(id)];
 }
 
+// Maps ATC-1 PW (0..127, true 50% square at 60) into [0.10, 0.90] duty cycle (ATCeditor range).
+inline double pwParamToDuty(double pwVal) noexcept {
+    const double p = std::clamp(pwVal, 0.0, 127.0);
+    if (p <= 60.0) {
+        return 0.10 + (p / 60.0) * 0.40;
+    }
+    return 0.50 + ((p - 60.0) / 67.0) * 0.40;
+}
+
 inline int findParamByApvtsId(const char* apvtsId) {
     if (apvtsId == nullptr) return -1;
     const auto& all = allParams();
     for (size_t i = 0; i < kParamCount; ++i) {
-        if (std::string(all[i].apvtsId) == apvtsId) return static_cast<int>(i);
+        if (std::strcmp(all[i].apvtsId, apvtsId) == 0) return static_cast<int>(i);
     }
     return -1;
 }
@@ -465,8 +475,9 @@ inline std::string formatLed3(ParamId id, int rawVal) {
         case ParamFormat::XModDest:
             return kXModShort[static_cast<size_t>(v)];
         case ParamFormat::Cartridge: {
-            static constexpr const char* kLed[4] = { "24d", "SEn", "303", "260" };
-            return kLed[static_cast<size_t>(v)];
+            static constexpr const char* kAuth[4] = { "24d", "ob", "303", "ArP" };
+            static constexpr const char* kFree[4] = { "24d", "SUF", "d10", "Ot4" };
+            return (kTrademarkFree ? kFree : kAuth)[static_cast<size_t>(v)];
         }
         case ParamFormat::SemMode:
             return kSemModeLed[static_cast<size_t>(v)];
@@ -489,7 +500,7 @@ inline std::string formatLed3(ParamId id, int rawVal) {
             return kNotePrioLed[static_cast<size_t>(v)];
         case ParamFormat::OctaveTrans:
             if (v < 0) return "-1";
-            if (v > 0) return "+1";
+            if (v > 0) return "1";
             return "0";
         case ParamFormat::MidiCh:
             if (v == 0) return "ALL";
@@ -517,11 +528,7 @@ inline std::string formatValue(const ParamSpec& s, int rawVal) {
             return d == 0 ? std::string("0") : std::string(buf);
         }
         case ParamFormat::PulseWidth: {
-            // ATC-1 manual p.6: PW 60 = true 50% square wave (matches pwParamToDuty in Atc1Engine).
-            const double duty = (v <= 60)
-                ? (6.0 + (double(v) / 60.0) * 44.0)
-                : (50.0 + (double(v - 60) / 67.0) * 44.0);
-            const int pct = std::clamp(static_cast<int>(std::lround(duty)), 6, 94);
+            const int pct = std::clamp(static_cast<int>(std::lround(pwParamToDuty(double(v)) * 100.0)), 10, 90);
             std::snprintf(buf, sizeof(buf), "%d%%", pct);
             return std::string(buf);
         }
@@ -642,6 +649,8 @@ inline int padSubPressCount(int padIndex) {
         case PadPressure:
         case PadBender:
         case PadMTrig:
+        case PadLfo1Targ:
+        case PadLfo2Targ:
         case PadWave12:
         case PadOsc1Pul:
         case PadOsc2Pul:
@@ -679,10 +688,10 @@ inline ParamId padToParam(int padIndex, int subPressIndex = 0) {
         case PadMTrig:        return sub == 0 ? ParamId::MultiTrig : ParamId::NotePriority;
         case PadLfo1Rate:     return ParamId::Lfo1Rate;
         case PadLfo1Depth:    return ParamId::Lfo1Depth;
-        case PadLfo1Targ:     return ParamId::Lfo1Dest;
+        case PadLfo1Targ:     return sub == 0 ? ParamId::Lfo1Dest : ParamId::Lfo1KeySync;
         case PadLfo2Rate:     return ParamId::Lfo2Rate;
         case PadLfo2Depth:    return ParamId::Lfo2Depth;
-        case PadLfo2Targ:     return ParamId::Lfo2Dest;
+        case PadLfo2Targ:     return sub == 0 ? ParamId::Lfo2Dest : ParamId::Lfo2KeySync;
         case PadXMod:         return ParamId::XModDest;
         case PadXAmt:         return ParamId::XModAmount;
         case PadWave12:       return sub == 0 ? ParamId::Lfo1Wave : ParamId::Lfo2Wave;
@@ -722,18 +731,30 @@ inline ParamId padToParam(int padIndex, int subPressIndex = 0) {
     }
 }
 
-// 3-character LED banner shown briefly when cycling multi-press pads (e.g. DYN -> EA1/EA2/EA3).
+// 3-character LED banner shown until encoder turn when selecting/cycling multi-press pads.
 inline const char* padSelectBannerLed3(int padIndex, int subPressIndex) {
     const int sub = std::max(0, subPressIndex) % padSubPressCount(padIndex);
+    if (padIndex == PadMTune) return sub == 0 ? "tun" : "OCt";
+    if (padIndex == PadGlide) {
+        static constexpr const char* kGld[3] = { "GLd", "rAt", "Aut" };
+        return kGld[sub];
+    }
     if (padIndex == PadDynamics) {
         static constexpr const char* kDyn[3] = { "EA1", "EA2", "EA3" };
         return kDyn[sub];
     }
-    if (padIndex == PadBender) return sub == 0 ? "OSC" : "VCF";
+    if (padIndex == PadModWhl) return sub == 0 ? "dSt" : "Ant";
+    if (padIndex == PadPressure) return sub == 0 ? "dSt" : "Ant";
+    if (padIndex == PadBender) return sub == 0 ? "OSC" : "UCF";
+    if (padIndex == PadMTrig) return sub == 0 ? "trG" : "PrI";
+    if (padIndex == PadLfo1Targ) return sub == 0 ? "L1t" : "L1S";
+    if (padIndex == PadLfo2Targ) return sub == 0 ? "L2t" : "L2S";
+    if (padIndex == PadOsc1Pul) return sub == 0 ? "PuL" : "O1P";
+    if (padIndex == PadOsc2Pul) return sub == 0 ? "PuL" : "O2P";
     if (padIndex == PadInvert) return sub == 0 ? "UCF" : "En3";
     if (padIndex == PadEnv3DecRel) return sub == 0 ? "dEC" : "rEL";
     if (padIndex == PadOsc2FreqTune) return sub == 0 ? "O2F" : "FIn";
-    if (padIndex == PadWave12) return sub == 0 ? "L1W" : "L2W";
+    if (padIndex == PadWave12) return sub == 0 ? "LF1" : "LF2";
     return nullptr;
 }
 

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -90,6 +91,7 @@ int main(int argc, char** argv) {
             const size_t stride = (srIdx == 1) ? 1 : 8;
             for (size_t pi = 0; pi < allFactory.size(); pi += stride) {
                 for (int cart = 0; cart < 4; ++cart) {
+                    eng.reset();
                     eng.loadPatch(allFactory[pi], true);
                     eng.setParam(ParamId::CartridgeType, cart);
                     eng.noteOn(48, 110);
@@ -186,6 +188,67 @@ int main(int argc, char** argv) {
         std::printf("  Cart SEM @ Res=127 (zero input): rms=%.6f\n", rmsSem);
         check(rmsSem < 0.005, "SEM stays cleanly at threshold without sustained self-oscillation at Res=127");
 
+        // SEM Res=127 stability across 44.1/48/96 kHz and 80/600/10k/20k Hz, plus LF boost & deep notch.
+        double worstSemOsc = 0.0;
+        for (double sRate : { 44100.0, 48000.0, 96000.0 }) {
+            for (double fc : { 80.0, 600.0, 10000.0, 20000.0 }) {
+                SemSvfCartridge sem;
+                sem.setSampleRate(sRate);
+                double acc = 0.0;
+                constexpr int kM = 16384;
+                for (int i = 0; i < kM; ++i) {
+                    const double y = sem.process(i == 0 ? 0.02 : 0.0, fc, 127.0, SemSvfCartridge::LP);
+                    if (i >= kM / 2) acc += y * y;
+                }
+                worstSemOsc = std::max(worstSemOsc, std::sqrt(acc / (kM / 2)));
+            }
+        }
+        check(worstSemOsc < 0.005, "SEM never self-oscillates at Res=127 across 44.1/48/96 kHz and 80..20k Hz");
+        const double semLfBoostDb = 20.0 * std::log10(std::max(1e-6, measureToneGain(1, SemSvfCartridge::LP, 80.0, 80.0, 118.0)));
+        const double semNotchDeepDb = 20.0 * std::log10(
+            std::max(1e-6, measureToneGain(1, SemSvfCartridge::NOTCH, 1000.0, 1000.0, 100.0))
+            / std::max(1e-6, measureToneGain(1, SemSvfCartridge::NOTCH, 1000.0, 150.0, 100.0)));
+        std::printf("  SEM LF boost @80Hz=%.2f dB, notch depth @1kHz=%.2f dB\n", semLfBoostDb, semNotchDeepDb);
+        check(semLfBoostDb > 1.5, "SEM exhibits real LF resonant boost at 80 Hz");
+        check(semNotchDeepDb < -18.0, "SEM NOTCH stays deep at 1 kHz under high resonance");
+
+        // Rapid A -> B -> C cartridge switch mid-fade (48 samples, exact audit case cut=90, res=127) has no snap at i=0/48.
+        {
+            FilterCartridgeBank bank;
+            bank.setSampleRate(sr);
+            bank.setCartridge(0);
+            const double fc = cutoffParamToHz(90.0);
+            double prev = 0.0;
+            for (int i = 0; i < 512; ++i) {
+                prev = bank.process(0.35 * std::sin(2.0 * kPi * 110.0 * i / sr), fc, 127.0, 0, 0.0);
+            }
+            bank.setCartridge(1);
+            double maxJumpEdge = 0.0;
+            for (int i = 0; i < 256; ++i) {
+                if (i == 48) bank.setCartridge(2);
+                const double y = bank.process(0.35 * std::sin(2.0 * kPi * 110.0 * (512 + i) / sr), fc, 127.0, 0, 0.0);
+                if (i <= 2 || (i >= 47 && i <= 50)) {
+                    maxJumpEdge = std::max(maxJumpEdge, std::abs(y - prev));
+                }
+                prev = y;
+            }
+            std::printf("  Rapid A->B->C mid-fade edge jump (cut=90, res=127): %.4f\n", maxJumpEdge);
+            check(maxJumpEdge < 0.12, "Rapid A->B->C cartridge switch mid-fade has no discontinuity snap");
+        }
+
+        // TB-303 Res 100->127 pitch stability (no -234c droop) and 40 Hz bass retention vs MINI.
+        {
+            double f100 = 0.0, f127 = 0.0;
+            measureSelfOsc(2, 500.0, 100.0, f100);
+            measureSelfOsc(2, 500.0, 127.0, f127);
+            const double cents = (f100 > 20.0 && f127 > 20.0) ? (1200.0 * std::log2(f127 / f100)) : -999.0;
+            const double b303 = measureToneGain(2, 0, 800.0, 40.0, 90.0);
+            const double bMini = measureToneGain(0, 0, 800.0, 40.0, 90.0);
+            std::printf("  303 Res 100->127 drift=%.1fc, 40Hz gain 303=%.3f vs MINI=%.3f\n", cents, b303, bMini);
+            check(std::abs(cents) < 100.0, "303 self-osc pitch stays within +/-100 cents across Res 100->127");
+            check(b303 > bMini * 1.15, "303 retains more 40 Hz bass under resonance than MINI");
+        }
+
         // 2e. SEM LP / BP / HP / NOTCH frequency responses.
         const double semLpLow = measureToneGain(1, SemSvfCartridge::LP, 1000.0, 150.0, 20.0);
         const double semLpHi  = measureToneGain(1, SemSvfCartridge::LP, 1000.0, 6000.0, 20.0);
@@ -204,7 +267,11 @@ int main(int argc, char** argv) {
         {
             Atc1Engine eng;
             eng.prepare(sr);
-            eng.loadPatch(makeInitPatch(0), true);
+            // Measure switch delta against a moderate-cutoff patch (Env1Amount=0) so a 14 kHz saw reset isn't misread as a click.
+            Patch pSw = makeInitPatch(0);
+            pSw.set(ParamId::Env1Amount, 0);
+            pSw.set(ParamId::VcfCutoff, 56);
+            eng.loadPatch(pSw, true);
             eng.noteOn(48, 110);
             std::vector<float> l(512), r(512);
             eng.processBlock(l.data(), r.data(), nullptr, 512, 1.0f);
@@ -258,11 +325,29 @@ int main(int argc, char** argv) {
         p.set(ParamId::AutoGlideInterval, 12); // +1 octave auto-glide down into note!
         eng.loadPatch(p, true);
         eng.noteOn(60, 100); // Even on first note, Auto-Glide starts at 72 (523 Hz) and glides toward 60 (261 Hz)
-        std::vector<float> l(4096), r(4096);
-        eng.processBlock(l.data(), r.data(), nullptr, 4096, 1.0f);
-        const double fEarly = estimateZeroCrossHz(l, 48000.0, 0, 1024);
-        const double fLate  = estimateZeroCrossHz(l, 48000.0, 2560, 4096);
+        std::vector<float> l(24000), r(24000);
+        eng.processBlock(l.data(), r.data(), nullptr, 24000, 1.0f);
+        const double fEarly = estimateZeroCrossHz(l, 48000.0, 0, 2048);
+        const double fLate  = estimateZeroCrossHz(l, 48000.0, 18000, 24000);
         check(fEarly > 360.0 && fEarly > fLate * 1.15, "Auto-Glide overrides standard Glide and glides from +12 ST");
+
+        // GlideOn=1 with GlideTime=0 keeps the measured ~5.7 ms exponential baseline lag.
+        {
+            Atc1Engine g0;
+            g0.prepare(48000.0);
+            Patch pg = makeInitPatch(0);
+            pg.set(ParamId::Osc1Saw, 0); pg.set(ParamId::Osc1Tri, 1); pg.set(ParamId::Mix2, 0);
+            pg.set(ParamId::VcfCutoff, 127); pg.set(ParamId::GlideOn, 1); pg.set(ParamId::GlideTime, 0);
+            g0.loadPatch(pg, true);
+            g0.noteOn(36, 100);
+            std::vector<float> gl(4096), gr(4096);
+            g0.processBlock(gl.data(), gr.data(), nullptr, 2048, 1.0f);
+            g0.noteOn(60, 100); // +24 ST jump (65.4 -> 261.6 Hz)
+            g0.processBlock(gl.data(), gr.data(), nullptr, 4096, 1.0f);
+            const double fInit = estimateZeroCrossHz(gl, 48000.0, 0, 480);   // first 10 ms
+            const double fEnd  = estimateZeroCrossHz(gl, 48000.0, 2400, 4096);
+            check(fEnd > 230.0 && fInit < fEnd * 0.85, "GlideOn=1, GlideTime=0 retains ~5.7 ms exponential lag");
+        }
     }
 
     // 5. 3-state Audio-Rate X-Mod (OSC / VCF / O-F) produces measurable sidebands vs OFF.
@@ -443,14 +528,14 @@ int main(int argc, char** argv) {
                 pt.set(ParamId::VcfKeytrack, 0);
                 pt.set(ParamId::Env1Amount, 100);
                 pt.set(ParamId::Env1Attack, 0);
-                pt.set(ParamId::Env1Decay, 28);
+                pt.set(ParamId::Env1Decay, 12);
                 pt.set(ParamId::Env1Sustain, 0);
                 pt.set(ParamId::MultiTrig, multiTrig);
                 pt.set(ParamId::NotePriority, 1); // Last
                 eng.loadPatch(pt, true);
                 eng.noteOn(48, 110);
-                std::vector<float> l(4096), r(4096);
-                eng.processBlock(l.data(), r.data(), nullptr, 4096, 1.0f); // let ENV 1 decay to sustain=0
+                std::vector<float> l(16384), r(16384);
+                eng.processBlock(l.data(), r.data(), nullptr, 16384, 1.0f); // let ENV 1 decay to sustain=0
                 eng.noteOn(55, 110); // overlapping legato note
                 eng.processBlock(l.data(), r.data(), nullptr, 128, 1.0f);
                 return eng.lastCutoffHz();
@@ -636,12 +721,159 @@ int main(int argc, char** argv) {
                 if (f < 200.0 || f > 20000.0) continue;
                 const double pwr = re[k] * re[k] + im[k] * im[k];
                 const double near = std::round(f / 880.0) * 880.0;
-                if (near >= 880.0 && std::abs(f - near) < 25.0) sigP += pwr; else alP += pwr;
+                const bool isHarm = near >= 880.0 && std::abs(f - near) < 25.0;
+                if (isHarm) sigP += pwr;
+                if (!isHarm) alP += pwr;
             }
             return 10.0 * std::log10(alP / std::max(sigP, 1e-18));
         };
         check(syncAsrDb(false) < -33.0 && syncAsrDb(true) < -34.0,
               "Hard-sync semi=+19 saw/pulse aliasing spike suppressed");
+
+        // Regression: NaN on extIn outputs finite values and does not poison subsequent audio.
+        {
+            Atc1Engine nanEng;
+            nanEng.prepare(48000.0);
+            Patch pn = makeInitPatch(0);
+            pn.set(ParamId::ExtInLevel, 127);
+            pn.set(ParamId::ExtInThru, 1);
+            nanEng.loadPatch(pn, true);
+            std::vector<float> badExt(256, 0.2f);
+            badExt[10] = std::numeric_limits<float>::quiet_NaN();
+            badExt[11] = std::numeric_limits<float>::infinity();
+            std::vector<float> nl(256), nr(256);
+            nanEng.processBlock(nl.data(), nr.data(), badExt.data(), 256, 1.0f);
+            bool allFin = true;
+            for (int i = 0; i < 256; ++i) {
+                if (!std::isfinite(nl[size_t(i)]) || !std::isfinite(nr[size_t(i)])) allFin = false;
+            }
+            std::vector<float> goodExt(1024);
+            for (size_t i = 0; i < goodExt.size(); ++i) goodExt[i] = 0.4f * std::sin(float(2.0 * kPi * 440.0 * i / 48000.0));
+            std::vector<float> l2(1024), r2(1024);
+            nanEng.processBlock(l2.data(), r2.data(), goodExt.data(), 1024, 1.0f);
+            check(allFin && rmsOf(l2, 256, 1024) > 0.02, "NaN/Inf on extIn stays finite and recovers cleanly");
+        }
+
+        // Regression: ExpAdsr and Atc1Lfo curves match measured ATC-1 anchors + LFO Noise SR-invariance.
+        {
+            const double t19 = ExpAdsr::paramToSeconds(19);
+            const double t30 = ExpAdsr::paramToSeconds(30);
+            const double t58 = ExpAdsr::paramToSeconds(58);
+            const double lfo18 = Atc1Lfo::rateParamToHz(18);
+            check(t19 > 0.035 && t19 < 0.070 && t30 > 0.12 && t30 < 0.20 && t58 > 0.90 && t58 < 1.35,
+                  "ExpAdsr::paramToSeconds matches measured ATC-1 anchor times (19/30/58)");
+            check(lfo18 > 3.0 && lfo18 < 4.0, "Atc1Lfo::rateParamToHz(18) matches measured ~3.47 Hz");
+            auto lfoNoiseRms = [](double sr) {
+                Atc1Lfo lfo;
+                lfo.setSampleRate(sr);
+                const int n = int(sr * 1.0);
+                double acc = 0.0;
+                for (int i = 0; i < n; ++i) {
+                    const double v = lfo.process(2.0, 4);
+                    if (i >= n / 4) acc += v * v;
+                }
+                return std::sqrt(acc / (n - n / 4));
+            };
+            const double ln44 = lfoNoiseRms(44100.0);
+            const double ln96 = lfoNoiseRms(96000.0);
+            check(std::abs(20.0 * std::log10((ln96 + 1e-12) / (ln44 + 1e-12))) < 1.0,
+                  "LFO Noise waveform stays sample-rate invariant across 44.1/96 kHz");
+        }
+
+        // Regression: LOW + MultiTrig does not falsely retrigger when pressing a higher note.
+        {
+            Atc1Engine eng;
+            eng.prepare(48000.0);
+            Patch pt = makeInitPatch(0);
+            pt.set(ParamId::VcfCutoff, 28); pt.set(ParamId::VcfKeytrack, 0);
+            pt.set(ParamId::Env1Amount, 100); pt.set(ParamId::Env1Attack, 0);
+            pt.set(ParamId::Env1Decay, 10); pt.set(ParamId::Env1Sustain, 0);
+            pt.set(ParamId::MultiTrig, 1); pt.set(ParamId::NotePriority, 0); // LOW
+            eng.loadPatch(pt, true);
+            eng.noteOn(48, 110);
+            std::vector<float> ml(16384), mr(16384);
+            eng.processBlock(ml.data(), mr.data(), nullptr, 16384, 1.0f);
+            const double fcBefore = eng.lastCutoffHz();
+            eng.noteOn(60, 110); // Higher note ignored under LOW priority
+            eng.processBlock(ml.data(), mr.data(), nullptr, 256, 1.0f);
+            check(eng.lastCutoffHz() < fcBefore * 1.25, "LOW + MultiTrig skips false retrigger on higher note");
+        }
+
+        // Regression: VcfKeytrack includes OctaveTranspose, Saw+Pulse reinforces, allNotesOff respects sustain.
+        {
+            auto measureFc = [](int note, int oct) {
+                Atc1Engine eng;
+                eng.prepare(48000.0);
+                Patch pk = makeInitPatch(0);
+                pk.set(ParamId::VcfCutoff, 45); pk.set(ParamId::VcfKeytrack, 127);
+                pk.set(ParamId::Env1Amount, 0); pk.set(ParamId::OctaveTranspose, oct);
+                eng.loadPatch(pk, true);
+                eng.noteOn(note, 100);
+                std::vector<float> l(128), r(128);
+                eng.processBlock(l.data(), r.data(), nullptr, 128, 1.0f);
+                return eng.lastCutoffHz();
+            };
+            const double fc48p1 = measureFc(48, 1);
+            const double fc60p0 = measureFc(60, 0);
+            check(std::abs(fc48p1 - fc60p0) / std::max(1.0, fc60p0) < 0.02,
+                  "VcfKeytrack includes OctaveTranspose");
+
+            auto waveRms = [](int saw, int pul) {
+                Atc1Engine eng;
+                eng.prepare(48000.0);
+                Patch pw = makeInitPatch(0);
+                pw.set(ParamId::Osc1Tri, 0); pw.set(ParamId::Osc1Saw, saw); pw.set(ParamId::Osc1Pul, pul);
+                pw.set(ParamId::Osc1Pw, 60); pw.set(ParamId::Mix1, 80); pw.set(ParamId::Mix2, 0);
+                pw.set(ParamId::VcfCutoff, 127); pw.set(ParamId::VcfResonance, 0);
+                pw.set(ParamId::Env2Attack, 0); pw.set(ParamId::Env2Sustain, 127);
+                eng.loadPatch(pw, true);
+                eng.noteOn(48, 110);
+                std::vector<float> l(4096), r(4096);
+                eng.processBlock(l.data(), r.data(), nullptr, 4096, 1.0f);
+                return rmsOf(l, 512, 4096);
+            };
+            check(waveRms(1, 1) > waveRms(0, 1), "Falling Saw + Pulse reinforces instead of canceling");
+
+            Atc1Engine sus;
+            sus.prepare(48000.0);
+            sus.setSustainPedal(true);
+            sus.noteOn(60, 100);
+            sus.allNotesOff();
+            check(sus.heldNotesMaskLo() == 0 && sus.isGateActive(),
+                  "allNotesOff() clears held keys while respecting sustain pedal");
+            sus.panic();
+            check(!sus.isGateActive(), "panic() releases gate even with sustain held");
+        }
+
+        // Regression: NoiseLevel=127 6 kHz LP RMS stays consistent across 48/96/192 kHz.
+        {
+            auto noise127Rms = [](double sr) {
+                Atc1Engine eng;
+                eng.prepare(sr);
+                eng.setParam(ParamId::Mix1, 0); eng.setParam(ParamId::Mix2, 0);
+                eng.setParam(ParamId::NoiseLevel, 127); eng.setParam(ParamId::VcfCutoff, 127);
+                eng.setParam(ParamId::VcfResonance, 0); eng.setParam(ParamId::Env2Attack, 0);
+                eng.setParam(ParamId::Env2Sustain, 127);
+                eng.noteOn(60, 127);
+                const int n = int(sr * 0.4);
+                std::vector<float> l(n), r(n);
+                eng.processBlock(l.data(), r.data(), nullptr, n, 1.0f);
+                const double g = 1.0 - std::exp(-2.0 * kPi * 6000.0 / sr);
+                double lp = 0.0, acc = 0.0;
+                for (int i = 0; i < n; ++i) {
+                    lp += g * (double(l[i]) - lp);
+                    if (i >= n / 4) acc += lp * lp;
+                }
+                return std::sqrt(acc / (n - n / 4));
+            };
+            const double r48 = noise127Rms(48000.0);
+            const double r96 = noise127Rms(96000.0);
+            const double r192 = noise127Rms(192000.0);
+            const double d96 = std::abs(20.0 * std::log10((r96 + 1e-12) / (r48 + 1e-12)));
+            const double d192 = std::abs(20.0 * std::log10((r192 + 1e-12) / (r48 + 1e-12)));
+            std::printf("  NoiseLevel=127 6kHz LP drift: 96k=%.2f dB, 192k=%.2f dB\n", d96, d192);
+            check(d96 < 0.6 && d192 < 0.6, "NoiseLevel=127 RMS stays within 0.6 dB across 48/96/192 kHz");
+        }
     }
 
     std::printf("test_atc1_dsp: %s (%d failures)\n", gFails == 0 ? "PASSED" : "FAILED", gFails);

@@ -27,49 +27,47 @@ double polyBlep(double t, double dt, bool skipPost = false, double maxLook = 1.0
 }
 
 // 2nd-order PolyBLAMP residual for anti-aliased triangle corners (unit slope jump +1).
-double polyBlamp(double t, double dt) {
+double polyBlamp(double t, double dt, double maxLook = 1.0) {
     if (dt <= 0.0) return 0.0;
     if (t < dt) {
         const double x = 1.0 - t / dt;
         return (dt / 6.0) * x * x * x;
     }
     if (t > 1.0 - dt) {
-        const double x = (t - 1.0) / dt + 1.0;
+        const double ahead = (1.0 - t) / dt;
+        if (ahead > maxLook) return 0.0;
+        const double x = 1.0 - ahead;
         return (dt / 6.0) * x * x * x;
     }
     return 0.0;
 }
 
+// Raw linear sum matching HCF4016BE + 10 kOhm SIP summing; falling saw (1 - 2p) reinforces pulse (SE _soc & OpenAM-01).
 double generateVcoWaveNaive(double phase, double pw01, bool tri, bool saw, bool pul) {
     double sum = 0.0;
-    int active = 0;
-    if (tri) { sum += phase < 0.5 ? (4.0 * phase - 1.0) : (3.0 - 4.0 * phase); ++active; }
-    if (saw) { sum += 2.0 * phase - 1.0; ++active; }
-    if (pul) { sum += (phase < pw01 ? 1.0 : -1.0) - (2.0 * pw01 - 1.0); ++active; }
-    return active <= 1 ? sum : sum * (1.0 / std::sqrt(double(active)));
+    if (tri) sum += phase < 0.5 ? (4.0 * phase - 1.0) : (3.0 - 4.0 * phase);
+    if (saw) sum += 1.0 - 2.0 * phase;
+    if (pul) sum += (phase < pw01 ? 1.0 : -1.0) - (2.0 * pw01 - 1.0);
+    return sum;
 }
 
 double generateVcoWave(double phase, double inc, double pw01, bool tri, bool saw, bool pul,
                        bool skipPostZero = false, double maxLook = 1.0) {
     double sum = 0.0;
-    int active = 0;
-
     if (tri) {
         double rawTri = phase < 0.5 ? (4.0 * phase - 1.0) : (3.0 - 4.0 * phase);
         if (!skipPostZero || phase >= inc) {
-            rawTri += 8.0 * polyBlamp(phase, inc);
+            rawTri += 8.0 * polyBlamp(phase, inc, maxLook);
         }
         double halfShifted = phase - 0.5;
         if (halfShifted < 0.0) halfShifted += 1.0;
-        rawTri -= 8.0 * polyBlamp(halfShifted, inc);
+        rawTri -= 8.0 * polyBlamp(halfShifted, inc, maxLook);
         sum += rawTri;
-        ++active;
     }
     if (saw) {
-        double rawSaw = 2.0 * phase - 1.0;
-        rawSaw -= polyBlep(phase, inc, skipPostZero, maxLook);
+        double rawSaw = 1.0 - 2.0 * phase;
+        rawSaw += polyBlep(phase, inc, skipPostZero, maxLook);
         sum += rawSaw;
-        ++active;
     }
     if (pul) {
         double rawPul = phase < pw01 ? 1.0 : -1.0;
@@ -77,30 +75,44 @@ double generateVcoWave(double phase, double inc, double pw01, bool tri, bool saw
         double shifted = phase - pw01;
         if (shifted < 0.0) shifted += 1.0;
         rawPul -= polyBlep(shifted, inc, false, maxLook);
-        // Remove DC offset introduced by asymmetric pulse width.
         rawPul -= (2.0 * pw01 - 1.0);
         sum += rawPul;
-        ++active;
     }
-
-    if (active <= 1) return sum;
-    // Analog summing bus adds waves with mild headroom normalization when multiple waves mix.
-    return sum * (1.0 / std::sqrt(double(active)));
+    return sum;
 }
 
-// Maps ATC-1 PW (0..127, true 50% square at 60) into [0.06, 0.94] duty cycle.
-double pwParamToDuty(double pwVal) {
-    const double p = std::clamp(pwVal, 0.0, 127.0);
-    if (p <= 60.0) {
-        return 0.06 + (p / 60.0) * 0.44;
-    }
-    return 0.50 + ((p - 60.0) / 67.0) * 0.44;
+// Constant-rate glide (semitones/sec) anchored to ATC-1 P18 t=11 (~410 ST/s) and t=127 (2.5 ST/s)
+// using OpenAM-01's normalized portaSec log-shape across the unmeasured range.
+double glideRateStPerSec(int glideTime) {
+    static const std::array<double, 128> lut = [] {
+        auto portaSec = [](double u) {
+            const double u2 = u * u;
+            return 0.03465 * (std::exp2(5.353 * u) - 1.0) + 0.02876 * u + 0.11583 * u2 * u2 * u2;
+        };
+        const double p11 = std::log(portaSec(11.0 / 127.0));
+        const double p127 = std::log(portaSec(1.0));
+        std::array<double, 128> a{};
+        a[0] = 1e9;
+        for (int t = 1; t < 128; ++t) {
+            const double frac = (std::log(portaSec(double(t) / 127.0)) - p11) / (p127 - p11);
+            a[static_cast<size_t>(t)] = std::exp(std::log(410.0) + frac * (std::log(2.5) - std::log(410.0)));
+        }
+        return a;
+    }();
+    return lut[static_cast<size_t>(std::clamp(glideTime, 0, 127))];
 }
 
-// Documented (IEC 60393 Type A audio-taper law + ATC-1 manual p. 7 overdrive threshold at 100/127).
+// estimate: DAC-driven LM13600N OTA mixer gain curve (manual p. 7 notes overdrive past 100/127).
 double mixerChannelGain(double level0to127) {
     const double x = std::clamp(level0to127 / 100.0, 0.0, 1.35);
     return x * x * 0.85;
+}
+
+double nextDriftNoise(uint32_t& rng) noexcept {
+    rng ^= rng << 13;
+    rng ^= rng >> 17;
+    rng ^= rng << 5;
+    return double(int32_t(rng)) * (1.0 / 2147483648.0);
 }
 
 } // namespace
@@ -115,15 +127,34 @@ Atc1Engine::Atc1Engine() {
 void Atc1Engine::prepare(double sampleRate) {
     sampleRate_ = std::max(8000.0, sampleRate);
     noiseSrScale_ = std::sqrt(sampleRate_ / 48000.0);
+    // Band-limit white noise before fastTanh mixer saturation so 48/96/192 kHz stay RMS-matched.
+    const double noiseFc = std::min(16500.0, sampleRate_ * 0.42);
+    noiseLpAlpha_ = 1.0 - std::exp(-2.0 * kPi * noiseFc / sampleRate_);
     filters_.setSampleRate(sampleRate_);
     env1_.setSampleRate(sampleRate_);
     env2_.setSampleRate(sampleRate_);
     env3_.setSampleRate(sampleRate_);
     lfo1_.setSampleRate(sampleRate_);
     lfo2_.setSampleRate(sampleRate_);
-    // ~10 ms zipper-free one-pole smoothing for Pitch Bend, Mod Wheel, and Aftertouch.
     ctrlSmoothCoeff_ = 1.0 - std::exp(-1.0 / (0.010 * sampleRate_));
+    paramSmoothCoeff_ = 1.0 - std::exp(-1.0 / (0.003 * sampleRate_));
+    cutSmoothCoeff_ = 1.0 - std::exp(-1.0 / (0.0052 * sampleRate_));
+    glideLagAlpha_ = 1.0 - std::exp(-1.0 / (0.0057 * sampleRate_));
+    driftAlpha_ = 1.0 - std::exp(-1.0 / (0.40 * sampleRate_));
+    outHpCoeff_ = std::exp(-2.0 * kPi * 4.7 / sampleRate_);
     reset();
+}
+
+void Atc1Engine::snapVoiceSmoothers() {
+    mix1Smooth_ = double(params_[static_cast<size_t>(ParamId::Mix1)]);
+    mix2Smooth_ = double(params_[static_cast<size_t>(ParamId::Mix2)]);
+    noiseSmooth_ = double(params_[static_cast<size_t>(ParamId::NoiseLevel)]);
+    extInSmooth_ = double(params_[static_cast<size_t>(ParamId::ExtInLevel)]);
+    extThruSmooth_ = params_[static_cast<size_t>(ParamId::ExtInThru)] != 0 ? 0.85 : 0.0;
+    cutSmooth_ = double(params_[static_cast<size_t>(ParamId::VcfCutoff)]);
+    resSmooth_ = double(params_[static_cast<size_t>(ParamId::VcfResonance)]);
+    volSmooth_ = double(params_[static_cast<size_t>(ParamId::PatchVolume)]);
+    smoothersValid_ = true;
 }
 
 void Atc1Engine::reset() {
@@ -137,20 +168,44 @@ void Atc1Engine::reset() {
     osc2Phase_ = 0.0;
     osc2SyncBlep_ = 0.0;
     osc2SyncSkip_ = false;
-    cachedGlideTime_ = -1;
-    driftPhase1_ = 0.0;
-    driftPhase2_ = 1.7;
+    glideRampPitch_ = targetPitch_;
+    glidePitch_ = targetPitch_;
+    drift1_ = drift1Target_ = 0.0;
+    drift2_ = drift2Target_ = 0.0;
+    drift1Count_ = drift2Count_ = 0;
+    driftRng_ = 0x5E0A7C1Du;
     noiseRng_ = 0xA7C1CAFEu;
+    noiseLp1_ = noiseLp2_ = 0.0;
+    outHpX1_ = outHpY1_ = outHpX2_ = outHpY2_ = 0.0;
     noteCount_ = 0;
     gateOpen_ = false;
     sustainDown_ = false;
     hasPlayedNote_ = false;
-    pitchBendSmooth_ = pitchBendTarget_;
-    modWheelSmooth_ = modWheelTarget_;
-    aftertouchSmooth_ = aftertouchTarget_;
+    pitchBendTarget_ = pitchBendSmooth_ = 0.0;
+    modWheelTarget_ = modWheelSmooth_ = 0.0;
+    aftertouchTarget_ = aftertouchSmooth_ = 0.0;
+    hasMidiClk_ = false;
+    midiClkTicks_ = 0;
+    snapVoiceSmoothers();
     scope_.fill(0.0f);
     scopeWriteIdx_ = 0;
     updateHeldMasks();
+}
+
+void Atc1Engine::allNotesOff() {
+    const int prevNote = gateOpen_ ? currentNote_ : -1;
+    int write = 0;
+    for (int i = 0; i < noteCount_; ++i) {
+        if (sustainDown_) {
+            noteStack_[static_cast<size_t>(i)].physicallyDown = false;
+            ++write;
+        }
+    }
+    noteCount_ = sustainDown_ ? write : 0;
+    updateHeldMasks();
+    if (!sustainDown_) {
+        applyNoteSelection(prevNote, false, false);
+    }
 }
 
 void Atc1Engine::panic() {
@@ -161,6 +216,7 @@ void Atc1Engine::panic() {
     env2_.reset();
     env3_.reset();
     filters_.reset();
+    outHpX1_ = outHpY1_ = outHpX2_ = outHpY2_ = 0.0;
     updateHeldMasks();
 }
 
@@ -168,7 +224,13 @@ void Atc1Engine::loadPatch(const Patch& patch, bool resetEnvelopes) {
     for (size_t i = 0; i < kParamCount; ++i) {
         params_[i] = clampParam(allParams()[i], patch.params[i]);
     }
+    lfo1Invert_ = (patch.raw[3] & 0x20u) != 0u;
+    lfo2Invert_ = (patch.raw[7] & 0x20u) != 0u;
+    legatoGlide_ = (patch.raw[44] & 0x02u) != 0u;
     filters_.setCartridge(params_[static_cast<size_t>(ParamId::CartridgeType)]);
+    if (resetEnvelopes || !smoothersValid_) {
+        snapVoiceSmoothers();
+    }
     if (resetEnvelopes) {
         env1_.reset();
         env2_.reset();
@@ -182,6 +244,9 @@ void Atc1Engine::setParam(ParamId id, int val) {
     params_[static_cast<size_t>(id)] = clamped;
     if (id == ParamId::CartridgeType) {
         filters_.setCartridge(clamped);
+    }
+    if (!gateOpen_ && !env2_.isActive() && extThruSmooth_ < 1e-4 && id != ParamId::ExtInThru) {
+        snapVoiceSmoothers();
     }
 }
 
@@ -198,8 +263,32 @@ void Atc1Engine::setAftertouch(double norm0to1) {
 }
 
 void Atc1Engine::setHostTempo(double bpm) {
-    if (bpm >= 20.0 && bpm <= 300.0) {
-        hostBpm_ = bpm;
+    if (std::isfinite(bpm) && bpm > 0.0) {
+        hostBpm_ = std::clamp(bpm, 20.0, 300.0);
+    }
+}
+
+void Atc1Engine::setHostTransport(bool playing, double ppq, double bpm) {
+    setHostTempo(bpm);
+    const int clkDiv = params_[static_cast<size_t>(ParamId::Lfo2ClockSync)];
+    if (playing && clkDiv > 0 && std::isfinite(ppq)) {
+        lfo2_.setPhase(ppq / Atc1Lfo::beatsPerCycle(clkDiv));
+    }
+}
+
+void Atc1Engine::onMidiClockTick() {
+    if (hasMidiClk_ && sampleCounter_ > lastMidiClkSample_) {
+        const double tickSec = double(sampleCounter_ - lastMidiClkSample_) / sampleRate_;
+        if (tickSec > 0.005 && tickSec < 0.25) {
+            hostBpm_ = std::clamp(60.0 / (tickSec * 24.0), 20.0, 300.0);
+        }
+    }
+    lastMidiClkSample_ = sampleCounter_;
+    hasMidiClk_ = true;
+    ++midiClkTicks_;
+    const int clkDiv = params_[static_cast<size_t>(ParamId::Lfo2ClockSync)];
+    if (clkDiv > 0) {
+        lfo2_.setPhase((double(midiClkTicks_) / 24.0) / Atc1Lfo::beatsPerCycle(clkDiv));
     }
 }
 
@@ -224,7 +313,7 @@ void Atc1Engine::setSustainPedal(bool down) {
     }
     noteCount_ = write;
     updateHeldMasks();
-    applyNoteSelection(prevNote, false);
+    applyNoteSelection(prevNote, false, false);
 }
 
 void Atc1Engine::noteOn(int midiNote, int velocity) {
@@ -244,21 +333,23 @@ void Atc1Engine::noteOn(int midiNote, int velocity) {
     }
 
     const uint32_t ord = ++noteOrderCounter_;
+    bool wasSustainedOnly = false;
     if (existingIdx >= 0) {
+        wasSustainedOnly = !noteStack_[static_cast<size_t>(existingIdx)].physicallyDown;
         noteStack_[static_cast<size_t>(existingIdx)] = { midiNote, velocity, ord, true };
     }
     if (existingIdx < 0) {
         if (noteCount_ >= static_cast<int>(noteStack_.size())) {
-            for (int i = 1; i < noteCount_; ++i) {
-                noteStack_[static_cast<size_t>(i - 1)] = noteStack_[static_cast<size_t>(i)];
-            }
-            noteCount_ = static_cast<int>(noteStack_.size()) - 1;
+            const int evict = selectEvictNote();
+            noteStack_[static_cast<size_t>(evict)] = { midiNote, velocity, ord, true };
         }
-        noteStack_[static_cast<size_t>(noteCount_++)] = { midiNote, velocity, ord, true };
+        if (noteCount_ < static_cast<int>(noteStack_.size())) {
+            noteStack_[static_cast<size_t>(noteCount_++)] = { midiNote, velocity, ord, true };
+        }
     }
 
     updateHeldMasks();
-    applyNoteSelection(prevNote, true);
+    applyNoteSelection(prevNote, true, wasSustainedOnly);
 }
 
 void Atc1Engine::noteOff(int midiNote) {
@@ -285,7 +376,7 @@ void Atc1Engine::noteOff(int midiNote) {
     }
     --noteCount_;
     updateHeldMasks();
-    applyNoteSelection(prevNote, false);
+    applyNoteSelection(prevNote, false, false);
 }
 
 int Atc1Engine::selectPriorityNote() const {
@@ -311,7 +402,21 @@ int Atc1Engine::selectPriorityNote() const {
     return bestIdx;
 }
 
-void Atc1Engine::applyNoteSelection(int prevNote, bool isFreshKeyOn) {
+int Atc1Engine::selectEvictNote() const {
+    if (noteCount_ <= 1) return 0;
+    const int prio = params_[static_cast<size_t>(ParamId::NotePriority)];
+    int worstIdx = 0;
+    for (int i = 1; i < noteCount_; ++i) {
+        const auto& cand = noteStack_[static_cast<size_t>(i)];
+        const auto& worst = noteStack_[static_cast<size_t>(worstIdx)];
+        if (prio == 0 && cand.note > worst.note) { worstIdx = i; continue; }
+        if (prio == 1 && cand.order < worst.order) { worstIdx = i; continue; }
+        if (prio == 2 && cand.note < worst.note) { worstIdx = i; }
+    }
+    return worstIdx;
+}
+
+void Atc1Engine::applyNoteSelection(int prevNote, bool isFreshKeyOn, bool wasSustainedOnly) {
     const int idx = selectPriorityNote();
     if (idx < 0) {
         gateOpen_ = false;
@@ -325,27 +430,30 @@ void Atc1Engine::applyNoteSelection(int prevNote, bool isFreshKeyOn) {
     const bool wasGateOpen = gateOpen_;
     const bool noteChanged = chosen.note != prevNote;
     currentNote_ = chosen.note;
-    if (isFreshKeyOn || !wasGateOpen) {
+    if (isFreshKeyOn || !wasGateOpen || noteChanged) {
         currentVelocity_ = chosen.velocity;
     }
     gateOpen_ = true;
 
     const double newTarget = double(currentNote_);
     const bool glideEnabled = params_[static_cast<size_t>(ParamId::GlideOn)] != 0;
-    const int glideTime = params_[static_cast<size_t>(ParamId::GlideTime)];
     const int autoInterval = params_[static_cast<size_t>(ParamId::AutoGlideInterval)];
     const bool multiTrig = params_[static_cast<size_t>(ParamId::MultiTrig)] != 0;
-    const bool shouldRetrigger = !wasGateOpen || (isFreshKeyOn && multiTrig);
+    // In LOW/HIGH priority, a non-winning fresh key must not retrigger (OpenAM-01 convention).
+    const bool shouldRetrigger = !wasGateOpen || wasSustainedOnly || (isFreshKeyOn && multiTrig && noteChanged);
 
     // ATC-1 manual p. 14: non-zero Auto-Glide interval strictly overrides standard Glide.
-    const bool useAutoGlide = glideEnabled && glideTime > 0 && autoInterval != 0;
-    const bool useStdGlide = glideEnabled && glideTime > 0 && autoInterval == 0 && hasPlayedNote_;
+    const bool useAutoGlide = glideEnabled && autoInterval != 0;
+    const bool allowLegato = !legatoGlide_ || wasGateOpen;
+    const bool useStdGlide = glideEnabled && autoInterval == 0 && hasPlayedNote_ && allowLegato;
 
     targetPitch_ = newTarget;
-    if (useAutoGlide && (shouldRetrigger || noteChanged)) {
-        glidePitch_ = std::clamp(newTarget + double(autoInterval), 0.0, 127.0);
+    if (useAutoGlide && isFreshKeyOn && (shouldRetrigger || noteChanged)) {
+        glideRampPitch_ = newTarget + double(autoInterval);
+        glidePitch_ = glideRampPitch_;
     }
     if (!useAutoGlide && !useStdGlide) {
+        glideRampPitch_ = newTarget;
         glidePitch_ = newTarget;
     }
     hasPlayedNote_ = true;
@@ -373,23 +481,36 @@ void Atc1Engine::updateHeldMasks() {
 }
 
 double Atc1Engine::processOneSample(double extSample) {
-    // 1. Smooth real-time performance controllers (zipper-free).
+    // 1. Smooth real-time performance controllers & voice parameters (zipper-free).
     pitchBendSmooth_ += (pitchBendTarget_ - pitchBendSmooth_) * ctrlSmoothCoeff_;
     modWheelSmooth_ += (modWheelTarget_ - modWheelSmooth_) * ctrlSmoothCoeff_;
     aftertouchSmooth_ += (aftertouchTarget_ - aftertouchSmooth_) * ctrlSmoothCoeff_;
+    mix1Smooth_ += (double(params_[static_cast<size_t>(ParamId::Mix1)]) - mix1Smooth_) * paramSmoothCoeff_;
+    mix2Smooth_ += (double(params_[static_cast<size_t>(ParamId::Mix2)]) - mix2Smooth_) * paramSmoothCoeff_;
+    noiseSmooth_ += (double(params_[static_cast<size_t>(ParamId::NoiseLevel)]) - noiseSmooth_) * paramSmoothCoeff_;
+    extInSmooth_ += (double(params_[static_cast<size_t>(ParamId::ExtInLevel)]) - extInSmooth_) * paramSmoothCoeff_;
+    const double extThruTgt = params_[static_cast<size_t>(ParamId::ExtInThru)] != 0 ? 0.85 : 0.0;
+    extThruSmooth_ += (extThruTgt - extThruSmooth_) * paramSmoothCoeff_;
+    cutSmooth_ += (double(params_[static_cast<size_t>(ParamId::VcfCutoff)]) - cutSmooth_) * cutSmoothCoeff_;
+    resSmooth_ += (double(params_[static_cast<size_t>(ParamId::VcfResonance)]) - resSmooth_) * paramSmoothCoeff_;
+    volSmooth_ += (double(params_[static_cast<size_t>(ParamId::PatchVolume)]) - volSmooth_) * paramSmoothCoeff_;
 
-    // 2. Glide / Auto-Glide slew.
+    // 2. Constant-rate linear-in-pitch glide + tau = 5.7 ms exponential lag whenever GlideOn=1 (even at t=0).
     const bool glideOn = params_[static_cast<size_t>(ParamId::GlideOn)] != 0;
     const int glideTime = params_[static_cast<size_t>(ParamId::GlideTime)];
-    if (glideOn && glideTime > 0) {
-        if (glideTime != cachedGlideTime_) {
-            cachedGlideTime_ = glideTime;
-            const double glideSec = 0.004 * std::pow(1000.0, double(glideTime) / 127.0); // 4 ms .. 4 s
-            cachedGlideAlpha_ = 1.0 - std::exp(-3.0 / std::max(1.0, glideSec * sampleRate_));
+    if (glideOn) {
+        if (glideTime > 0) {
+            const double step = glideRateStPerSec(glideTime) / sampleRate_;
+            const double diff = targetPitch_ - glideRampPitch_;
+            glideRampPitch_ += std::clamp(diff, -step, step);
         }
-        glidePitch_ += (targetPitch_ - glidePitch_) * cachedGlideAlpha_;
+        if (glideTime <= 0) {
+            glideRampPitch_ = targetPitch_;
+        }
+        glidePitch_ += (glideRampPitch_ - glidePitch_) * glideLagAlpha_;
     }
-    if (!glideOn || glideTime <= 0) {
+    if (!glideOn) {
+        glideRampPitch_ = targetPitch_;
         glidePitch_ = targetPitch_;
     }
 
@@ -449,14 +570,14 @@ double Atc1Engine::processOneSample(double extSample) {
         params_[static_cast<size_t>(ParamId::Env3Sustain)],
         params_[static_cast<size_t>(ParamId::Env3Release)]);
 
-    const double e1Sign = params_[static_cast<size_t>(ParamId::Env1Invert)] != 0 ? -1.0 : 1.0;
-    const double e3Sign = params_[static_cast<size_t>(ParamId::Env3Invert)] != 0 ? -1.0 : 1.0;
+    const double e1Val = params_[static_cast<size_t>(ParamId::Env1Invert)] != 0 ? (1.0 - e1Raw) : e1Raw;
+    const double e3Val = params_[static_cast<size_t>(ParamId::Env3Invert)] != 0 ? (1.0 - e3Raw) : e3Raw;
     const double e1Depth = std::clamp((double(params_[static_cast<size_t>(ParamId::Env1Amount)]) + mwE1A) / 127.0, 0.0, 1.5);
     const double e3Depth = std::clamp((double(params_[static_cast<size_t>(ParamId::Env3Amount)]) + mwE3A) / 127.0, 0.0, 1.5);
 
-    const double env1Mod = e1Raw * e1Sign * e1Depth * velGain(ParamId::Env1VelSens);
+    const double env1Mod = e1Val * e1Depth * velGain(ParamId::Env1VelSens);
     const double env2Amp = e2Raw * velGain(ParamId::Env2VelSens);
-    const double env3Mod = e3Raw * e3Sign * e3Depth * velGain(ParamId::Env3VelSens);
+    const double env3Mod = e3Val * e3Depth * velGain(ParamId::Env3VelSens);
 
     // 5. ENV 3 assignable target (14 authentic destinations).
     double e3Pitch = 0.0, e3O1F = 0.0, e3O2F = 0.0, e3O1Pw = 0.0, e3O2Pw = 0.0;
@@ -480,18 +601,18 @@ double Atc1Engine::processOneSample(double extSample) {
         default: break;
     }
 
-    // 6. Two Software LFOs (LFO 2 MIDI Clock Sync overrides free rate when > 0).
-    const int lfo1RateEff = std::clamp(int(std::lround(double(params_[static_cast<size_t>(ParamId::Lfo1Rate)]) + mwL1R + e3L1R)), 0, 127);
+    // 6. Two Software LFOs (continuous modulated rate; LFO 2 clock sync overrides free rate when > 0).
+    const double lfo1RateEff = std::clamp(double(params_[static_cast<size_t>(ParamId::Lfo1Rate)]) + mwL1R + e3L1R, 0.0, 127.0);
     const double lfo1Hz = Atc1Lfo::rateParamToHz(lfo1RateEff);
-    const double lfo1Val = lfo1_.process(lfo1Hz, params_[static_cast<size_t>(ParamId::Lfo1Wave)]);
+    const double lfo1Val = lfo1_.process(lfo1Hz, params_[static_cast<size_t>(ParamId::Lfo1Wave)], lfo1Invert_);
     const double lfo1Amt = std::clamp((double(params_[static_cast<size_t>(ParamId::Lfo1Depth)]) + mwL1D + e3L1D) / 127.0, 0.0, 1.5);
 
     const int clkDiv = params_[static_cast<size_t>(ParamId::Lfo2ClockSync)];
-    const int lfo2RateEff = std::clamp(int(std::lround(double(params_[static_cast<size_t>(ParamId::Lfo2Rate)]) + mwL2R + e3L2R)), 0, 127);
+    const double lfo2RateEff = std::clamp(double(params_[static_cast<size_t>(ParamId::Lfo2Rate)]) + mwL2R + e3L2R, 0.0, 127.0);
     const double lfo2Hz = clkDiv > 0
         ? Atc1Lfo::clockDivisionToHz(clkDiv, hostBpm_)
         : Atc1Lfo::rateParamToHz(lfo2RateEff);
-    const double lfo2Val = lfo2_.process(lfo2Hz, params_[static_cast<size_t>(ParamId::Lfo2Wave)]);
+    const double lfo2Val = lfo2_.process(lfo2Hz, params_[static_cast<size_t>(ParamId::Lfo2Wave)], lfo2Invert_);
     const double lfo2Amt = std::clamp((double(params_[static_cast<size_t>(ParamId::Lfo2Depth)]) + mwL2D + e3L2D) / 127.0, 0.0, 1.5);
 
     double lfoPitch = 0.0, lfoO1F = 0.0, lfoO2F = 0.0, lfoO1Pw = 0.0, lfoO2Pw = 0.0;
@@ -500,7 +621,7 @@ double Atc1Engine::processOneSample(double extSample) {
 
     auto routeLfo12 = [&](int dest, double mod) {
         switch (dest) {
-            case 0:  lfoPitch += mod * 6.0; return;
+            case 0:  lfoPitch += mod * 12.0; return;
             case 1:  lfoO1F   += mod * 12.0; return;
             case 2:  lfoO2F   += mod * 12.0; return;
             case 3:  lfoO1Lvl += mod * 96.0; return;
@@ -511,21 +632,25 @@ double Atc1Engine::processOneSample(double extSample) {
             case 8:  lfoRes   += mod * 48.0; return;
             case 9:  lfoO1Pw  += mod * 52.0; return;
             case 10: lfoO2Pw  += mod * 52.0; return;
-            case 11: lfoVol   += mod * 0.45; return;
+            case 11: lfoVol   += mod * 0.62; return;
             default: return;
         }
     };
     routeLfo12(params_[static_cast<size_t>(ParamId::Lfo1Dest)], lfo1Val * lfo1Amt);
     routeLfo12(params_[static_cast<size_t>(ParamId::Lfo2Dest)], lfo2Val * lfo2Amt);
 
-    // 7. Two discrete analog VCOs (OSC 2 runs first so its raw audio feeds audio-rate X-Mod).
-    // estimate: subtle +/-0.4 cent deterministic analog thermal drift.
-    driftPhase1_ += 0.23 / sampleRate_;
-    if (driftPhase1_ >= 1.0) driftPhase1_ -= 1.0;
-    driftPhase2_ += 0.19 / sampleRate_;
-    if (driftPhase2_ >= 1.0) driftPhase2_ -= 1.0;
-    const double drift1 = std::sin(driftPhase1_ * 2.0 * kPi) * 0.004;
-    const double drift2 = std::sin(driftPhase2_ * 2.0 * kPi) * 0.004;
+    // 7. Two discrete analog VCOs (OSC 2 feeds audio-rate X-Mod; 2x substep when X-Mod active).
+    // estimate: subtle +/-0.4 cent random-walk analog thermal drift (OpenAM-01 convention).
+    if (--drift1Count_ <= 0) {
+        drift1Target_ = nextDriftNoise(driftRng_) * 0.004;
+        drift1Count_ = int((0.3 + 0.5 * std::abs(nextDriftNoise(driftRng_))) * sampleRate_);
+    }
+    if (--drift2Count_ <= 0) {
+        drift2Target_ = nextDriftNoise(driftRng_) * 0.004;
+        drift2Count_ = int((0.3 + 0.5 * std::abs(nextDriftNoise(driftRng_))) * sampleRate_);
+    }
+    drift1_ += (drift1Target_ - drift1_) * driftAlpha_;
+    drift2_ += (drift2Target_ - drift2_) * driftAlpha_;
 
     const double masterCents = double(params_[static_cast<size_t>(ParamId::MasterTune)]) * 0.01;
     const double octSemi = double(params_[static_cast<size_t>(ParamId::OctaveTranspose)]) * 12.0;
@@ -538,11 +663,11 @@ double Atc1Engine::processOneSample(double extSample) {
 
     // estimate: OSC 2 fine tune span (+/-1.5 semitones across 0..127 centered at 64).
     const double osc2FineSemi = (double(params_[static_cast<size_t>(ParamId::Osc2Fine)]) - 64.0) * (1.5 / 64.0);
-    const double osc2BaseNote = osc2Free ? (36.0 + masterCents) : commonNote;
+    // Measured P374 sidebands place OSC 2 Free Run near MIDI 14.1 (~18.43 Hz / D0), not C2.
+    const double osc2BaseNote = osc2Free ? (14.1 + masterCents) : commonNote;
     const double osc2Note = osc2BaseNote + double(params_[static_cast<size_t>(ParamId::Osc2Freq)])
-                          + osc2FineSemi + mwO2F + e3O2F + lfoO2F + drift2;
-    const double osc2Hz = std::clamp(440.0 * std::exp2((osc2Note - 69.0) / 12.0), 8.0, sampleRate_ * 0.45);
-    const double osc2Inc = osc2Hz / sampleRate_;
+                          + osc2FineSemi + mwO2F + e3O2F + lfoO2F + drift2_;
+    const double osc2HzBase = std::clamp(440.0 * std::exp2((osc2Note - 69.0) / 12.0), 8.0, sampleRate_ * 0.45);
     const double osc2Pw = pwParamToDuty(double(params_[static_cast<size_t>(ParamId::Osc2Pw)]) + mwO2Pw + e3O2Pw + lfoO2Pw);
 
     const bool o2Tri = params_[static_cast<size_t>(ParamId::Osc2Tri)] != 0;
@@ -552,135 +677,149 @@ double Atc1Engine::processOneSample(double extSample) {
     const bool o1Saw = params_[static_cast<size_t>(ParamId::Osc1Saw)] != 0;
     const bool o1Pul = params_[static_cast<size_t>(ParamId::Osc1Pul)] != 0;
 
-    // Advance OSC 1 (with optional audio-rate X-Mod from current OSC 2 audio).
     const int xmodDest = params_[static_cast<size_t>(ParamId::XModDest)];
     const double xmodAmt = std::clamp((double(params_[static_cast<size_t>(ParamId::XModAmount)]) + mwXMod + e3XMod + lfoXMod) / 127.0, 0.0, 1.5);
     const bool xmodToOsc = (xmodDest == 1 || xmodDest == 3);
     const bool xmodToVcf = (xmodDest == 2 || xmodDest == 3);
-    const double osc2RawPre = (xmodToOsc && xmodAmt > 1e-6)
-        ? generateVcoWave(osc2Phase_, osc2Inc, osc2Pw, o2Tri, o2Saw, o2Pul)
-        : 0.0;
-    // Audio-rate linear/exponential FM from OSC 2 into OSC 1 (up to +/-30 semitones at max X-Mod).
-    const double xmodOscSemi = xmodToOsc ? (osc2RawPre * xmodAmt * 30.0) : 0.0;
-
-    const double osc1Note = commonNote + double(params_[static_cast<size_t>(ParamId::Osc1Freq)])
-                          + mwO1F + e3O1F + lfoO1F + drift1 + xmodOscSemi;
-    const double osc1Hz = std::clamp(440.0 * std::exp2((osc1Note - 69.0) / 12.0), 8.0, sampleRate_ * 0.45);
-    const double osc1Inc = osc1Hz / sampleRate_;
+    const double osc1NoteBase = commonNote + double(params_[static_cast<size_t>(ParamId::Osc1Freq)])
+                              + mwO1F + e3O1F + lfoO1F + drift1_;
     const double osc1Pw = pwParamToDuty(double(params_[static_cast<size_t>(ParamId::Osc1Pw)]) + mwO1Pw + e3O1Pw + lfoO1Pw);
 
-    const double osc1Out = generateVcoWave(osc1Phase_, osc1Inc, osc1Pw, o1Tri, o1Saw, o1Pul);
-    const double nextOsc1 = osc1Phase_ + osc1Inc;
-    const bool osc1Wrapped = (nextOsc1 >= 1.0);
-    const double wrapFrac1 = osc1Wrapped ? (nextOsc1 - double(int(nextOsc1))) : nextOsc1;
-    const bool willSync = osc2Sync && osc1Wrapped;
-    const double dSync = (willSync && osc1Inc > 1e-9) ? std::clamp(wrapFrac1 / osc1Inc, 0.0, 1.0) : 0.0;
-    const double alphaSync = 1.0 - dSync;
-    double osc2Out = generateVcoWave(osc2Phase_, osc2Inc, osc2Pw, o2Tri, o2Saw, o2Pul,
-                                     osc2SyncSkip_, willSync ? alphaSync : 1.0) + osc2SyncBlep_;
-    osc2SyncBlep_ = 0.0;
-    osc2SyncSkip_ = false;
-    const double old2 = osc2Phase_;
-    osc1Phase_ = wrapFrac1;
+    const int vcoSub = ((xmodToOsc || xmodToVcf) && xmodAmt > 1e-6 && sampleRate_ <= 80000.0) ? 2 : 1;
+    const double vcoSr = sampleRate_ * double(vcoSub);
+    const double osc2Inc = osc2HzBase / vcoSr;
+    double osc1Out = 0.0;
+    double osc2Out = 0.0;
+    for (int sub = 0; sub < vcoSub; ++sub) {
+        const double osc2Pre = (xmodToOsc && xmodAmt > 1e-6)
+            ? (generateVcoWave(osc2Phase_, osc2Inc, osc2Pw, o2Tri, o2Saw, o2Pul, osc2SyncSkip_) + osc2SyncBlep_)
+            : 0.0;
+        // Exponential FM from OSC 2 into OSC 1 (+/-12.8 ST for raw-summed waves, matched to P374).
+        const double xmodOscSemi = xmodToOsc ? (osc2Pre * xmodAmt * 12.8) : 0.0;
+        const double osc1Hz = std::clamp(440.0 * std::exp2((osc1NoteBase + xmodOscSemi - 69.0) / 12.0), 8.0, vcoSr * 0.45);
+        const double osc1Inc = osc1Hz / vcoSr;
 
-    if (willSync) {
-        // Subsample phase reset + 2-point PolyBLEP (plus post-BLEPs for slave edges crossed before reset).
-        double ph2Before = old2 + osc2Inc * alphaSync;
-        const double endPh2 = ph2Before;
-        ph2Before -= double(int(ph2Before));
-        const double jump = generateVcoWaveNaive(0.0, osc2Pw, o2Tri, o2Saw, o2Pul)
-                          - generateVcoWaveNaive(ph2Before, osc2Pw, o2Tri, o2Saw, o2Pul);
-        osc2Out += 0.5 * jump * dSync * dSync;
-        double postCorr = -0.5 * jump * alphaSync * alphaSync;
-        if (osc2Inc > 1e-12 && (o2Saw || o2Pul)) {
-            const int active = (o2Tri ? 1 : 0) + (o2Saw ? 1 : 0) + (o2Pul ? 1 : 0);
-            const double scale = active <= 1 ? 1.0 : (1.0 / std::sqrt(double(active)));
-            auto addEdge = [&](double edge, double dir) noexcept {
-                const double ePos = (edge > old2) ? edge : (edge + 1.0);
-                if (ePos <= endPh2) {
-                    const double t = (ePos - old2) / osc2Inc;
-                    if (t < 1.0) postCorr -= scale * dir * t * t;
+        const double o1s = generateVcoWave(osc1Phase_, osc1Inc, osc1Pw, o1Tri, o1Saw, o1Pul);
+        const double nextOsc1 = osc1Phase_ + osc1Inc;
+        const bool osc1Wrapped = (nextOsc1 >= 1.0);
+        const double wrapFrac1 = osc1Wrapped ? (nextOsc1 - double(int(nextOsc1))) : nextOsc1;
+        const bool willSync = osc2Sync && osc1Wrapped;
+        const double dSync = (willSync && osc1Inc > 1e-9) ? std::clamp(wrapFrac1 / osc1Inc, 0.0, 1.0) : 0.0;
+        const double alphaSync = 1.0 - dSync;
+        double o2s = generateVcoWave(osc2Phase_, osc2Inc, osc2Pw, o2Tri, o2Saw, o2Pul,
+                                     osc2SyncSkip_, willSync ? alphaSync : 1.0) + osc2SyncBlep_;
+        osc2SyncBlep_ = 0.0;
+        osc2SyncSkip_ = false;
+        const double old2 = osc2Phase_;
+        osc1Phase_ = wrapFrac1;
+
+        if (willSync) {
+            double ph2Before = old2 + osc2Inc * alphaSync;
+            const double endPh2 = ph2Before;
+            ph2Before -= double(int(ph2Before));
+            const double jump = generateVcoWaveNaive(0.0, osc2Pw, o2Tri, o2Saw, o2Pul)
+                              - generateVcoWaveNaive(ph2Before, osc2Pw, o2Tri, o2Saw, o2Pul);
+            o2s += 0.5 * jump * dSync * dSync;
+            double postCorr = -0.5 * jump * alphaSync * alphaSync;
+            if (osc2Inc > 1e-12 && (o2Saw || o2Pul)) {
+                auto addEdge = [&](double edge, double dir) noexcept {
+                    const double ePos = (edge > old2) ? edge : (edge + 1.0);
+                    if (ePos <= endPh2) {
+                        const double t = (ePos - old2) / osc2Inc;
+                        if (t < 1.0) postCorr -= dir * t * t;
+                    }
+                };
+                if (o2Saw) addEdge(0.0, +1.0);
+                if (o2Pul) {
+                    addEdge(0.0, +1.0);
+                    addEdge(osc2Pw, -1.0);
                 }
-            };
-            if (o2Saw) addEdge(0.0, -1.0);
-            if (o2Pul) {
-                addEdge(0.0, +1.0);
-                addEdge(osc2Pw, -1.0);
+            }
+            osc2SyncBlep_ = postCorr;
+            osc2SyncSkip_ = true;
+            const double next2 = dSync * osc2Inc;
+            osc2Phase_ = (next2 >= 1.0) ? (next2 - double(int(next2))) : next2;
+        }
+        if (!willSync) {
+            osc2Phase_ += osc2Inc;
+            if (osc2Phase_ >= 1.0) {
+                osc2Phase_ -= double(int(osc2Phase_));
             }
         }
-        osc2SyncBlep_ = postCorr;
-        osc2SyncSkip_ = true;
-        const double next2 = dSync * osc2Inc;
-        osc2Phase_ = (next2 >= 1.0) ? (next2 - double(int(next2))) : next2;
-    } else {
-        osc2Phase_ += osc2Inc;
-        if (osc2Phase_ >= 1.0) {
-            osc2Phase_ -= double(int(osc2Phase_));
-        }
+        osc1Out += o1s;
+        osc2Out += o2s;
     }
+    const double invSub = 1.0 / double(vcoSub);
+    osc1Out *= invSub;
+    osc2Out *= invSub;
 
-    // White noise generator (deterministic xorshift32).
+    // Band-limited white noise generator (deterministic xorshift32, 2-pole LP pre-mixer for SR invariance).
     noiseRng_ ^= noiseRng_ << 13;
     noiseRng_ ^= noiseRng_ >> 17;
     noiseRng_ ^= noiseRng_ << 5;
-    const double whiteNoise = double(int32_t(noiseRng_)) * (1.0 / 2147483648.0) * noiseSrScale_;
+    const double rawNoise = double(int32_t(noiseRng_)) * (1.0 / 2147483648.0) * noiseSrScale_;
+    noiseLp1_ = flushDenorm(noiseLp1_ + (rawNoise - noiseLp1_) * noiseLpAlpha_);
+    noiseLp2_ = flushDenorm(noiseLp2_ + (noiseLp1_ - noiseLp2_) * noiseLpAlpha_);
+    const double whiteNoise = noiseLp2_;
 
-    // 8. Discrete Analog Mixer + External Input + pre-filter soft headroom overdrive.
-    const double g1 = mixerChannelGain(double(params_[static_cast<size_t>(ParamId::Mix1)]) + mwO1Lvl + e3O1Lvl + lfoO1Lvl);
-    const double g2 = mixerChannelGain(double(params_[static_cast<size_t>(ParamId::Mix2)]) + mwO2Lvl + e3O2Lvl + lfoO2Lvl);
-    const double gN = mixerChannelGain(double(params_[static_cast<size_t>(ParamId::NoiseLevel)]) + mwNoise + e3Noise + lfoNoise);
-    const double gExt = double(params_[static_cast<size_t>(ParamId::ExtInLevel)]) / 127.0;
+    // 8. LM13600N OTA Mixer + External Input + pre-filter soft headroom overdrive.
+    const double g1 = mixerChannelGain(mix1Smooth_ + mwO1Lvl + e3O1Lvl + lfoO1Lvl);
+    const double g2 = mixerChannelGain(mix2Smooth_ + mwO2Lvl + e3O2Lvl + lfoO2Lvl);
+    const double gN = mixerChannelGain(noiseSmooth_ + mwNoise + e3Noise + lfoNoise);
+    const double gExt = extInSmooth_ / 127.0;
 
-    const double mixRaw = (osc1Out * g1 + osc2Out * g2 + whiteNoise * gN * 0.65) * 0.42 + extSample * gExt * 1.35;
-    // estimate: warm asymmetric discrete mixer saturation past Mix > 100.
+    const double mixRaw = (osc1Out * g1 + osc2Out * g2 + whiteNoise * gN * 0.72) * 0.34 + extSample * gExt * 1.35;
+    // estimate: warm asymmetric OTA mixer saturation past Mix > 100.
     const double mixSat = fastTanh(mixRaw * 1.05 + 0.02) - 0.0199973;
 
-    // 9. Switchable 4-Cartridge VCF + Keytrack + ENV 1 + Bend VCF + X-Mod VCF + 303 Accent Macro.
+    // 9. Switchable 4-Cartridge VCF + Keytrack (includes octSemi) + ENV 1 + Bend VCF + X-Mod VCF + 303 Accent.
     const int activeCart = params_[static_cast<size_t>(ParamId::CartridgeType)];
     const double accent01 = (activeCart == 2)
         ? (double(params_[static_cast<size_t>(ParamId::Accent303)]) / 127.0)
         : 0.0;
 
-    const double baseCut = double(params_[static_cast<size_t>(ParamId::VcfCutoff)]);
-    // Exact 1V/oct scaling matching cutoffParamToHz (10.66 octaves across 127 units) around C3 (MIDI 48).
     const double keyTrackNorm = double(params_[static_cast<size_t>(ParamId::VcfKeytrack)]) / 127.0;
-    const double keyTrackUnits = (glidePitch_ - 48.0) * ((127.0 / 10.66) / 12.0) * keyTrackNorm;
+    const double keyTrackUnits = (glidePitch_ + octSemi - 48.0) * ((127.0 / 10.66) / 12.0) * keyTrackNorm;
     const double env1Units = env1Mod * (92.0 + accent01 * 38.0);
     const double bendVcfUnits = pitchBendSmooth_ * double(params_[static_cast<size_t>(ParamId::BendVcfAmount)]) * 0.60;
     const double xmodVcfUnits = xmodToVcf ? (osc2Out * xmodAmt * 64.0) : 0.0;
     const double accentCutBoost = accent01 * 24.0;
 
-    const double totalCutoffParam = baseCut + keyTrackUnits + env1Units + bendVcfUnits
+    const double totalCutoffParam = cutSmooth_ + keyTrackUnits + env1Units + bendVcfUnits
                                   + mwVcf + lfoVcf + xmodVcfUnits + accentCutBoost;
     const double cutoffHz = cutoffParamToHz(totalCutoffParam);
     lastCutoffHz_ = cutoffHz;
 
-    const double resEff = std::clamp(
-        double(params_[static_cast<size_t>(ParamId::VcfResonance)]) + mwRes + e3Res + lfoRes,
-        0.0, 127.0);
+    const double resEff = std::clamp(resSmooth_ + mwRes + e3Res + lfoRes, 0.0, 127.0);
 
     const double filtered = filters_.process(
         mixSat, cutoffHz, resEff,
         params_[static_cast<size_t>(ParamId::SemFilterMode)],
         accent01);
 
-    // 10. Moog Source-Style Transistor-Array VCA + EXT IN GATE Hold + calibrated ceiling (<= 0 dBFS).
-    const bool extThru = params_[static_cast<size_t>(ParamId::ExtInThru)] != 0;
-    const double vcaGate = extThru ? std::max(env2Amp, 0.85) : env2Amp;
-    const double patchVol = double(params_[static_cast<size_t>(ParamId::PatchVolume)]) / 127.0;
+    // 10. LM13600N OTA VCA + EXT IN GATE Hold + shared 2nd-order ~4.7 Hz AC-coupling HPF.
+    const double vcaGate = std::max(env2Amp, extThruSmooth_);
+    const double patchVol = volSmooth_ / 127.0;
     const double vcaLfo = std::clamp(1.0 + lfoVol, 0.0, 1.5);
     const double accentVcaBoost = 1.0 + accent01 * 0.45 * e2Raw;
-    // estimate: subtle transistor-array VCA punch shaping + strict <= 0.0 dBFS safety ceiling.
-    const double vcaOut = filtered * vcaGate * patchVol * vcaLfo * accentVcaBoost * 0.78;
-    return (vcaOut == 0.0) ? 0.0 : (0.94 * fastTanh(vcaOut * (1.0 / 0.94)));
+    // estimate: LM13600N OTA differential-input soft saturation + strict <= 0.0 dBFS safety ceiling.
+    const double vcaIn = 1.35 * fastTanh(filtered * (1.0 / 1.35));
+    const double vcaOut = vcaIn * vcaGate * patchVol * vcaLfo * accentVcaBoost * 0.78;
+    const double clipped = (vcaOut == 0.0) ? 0.0 : (0.94 * fastTanh(vcaOut * (1.0 / 0.94)));
+    outHpY1_ = flushDenorm(clipped - outHpX1_ + outHpCoeff_ * outHpY1_);
+    outHpX1_ = clipped;
+    outHpY2_ = flushDenorm(outHpY1_ - outHpX2_ + outHpCoeff_ * outHpY2_);
+    outHpX2_ = outHpY1_;
+    ++sampleCounter_;
+    return outHpY2_;
 }
 
 void Atc1Engine::processBlock(float* outL, float* outR, const float* extIn, int numSamples, float masterGain) {
-    const double gain = std::clamp(double(masterGain), 0.0, 2.0);
+    const double gain = std::clamp(std::isfinite(masterGain) ? double(masterGain) : 0.0, 0.0, 2.0);
     for (int i = 0; i < numSamples; ++i) {
-        const double ext = extIn != nullptr ? double(extIn[i]) : 0.0;
+        const double ext = (extIn != nullptr && std::isfinite(extIn[i])) ? double(extIn[i]) : 0.0;
         const double sample = processOneSample(ext) * gain;
-        const float clamped = static_cast<float>(std::clamp(sample, -0.995, 0.995));
+        const float clamped = std::isfinite(sample) ? static_cast<float>(std::clamp(sample, -0.995, 0.995)) : 0.0f;
         if (outL != nullptr) outL[i] = clamped;
         if (outR != nullptr) outR[i] = clamped;
         scope_[scopeWriteIdx_] = clamped;

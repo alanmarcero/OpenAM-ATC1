@@ -35,23 +35,66 @@ uint8_t encodeDepth127(int val99) {
     return static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(double(pos) * 127.0 / 99.0)), 0, 127));
 }
 
+bool isLegacyEepromCluster(const uint8_t* raw64) {
+    const uint8_t a = raw64[59];
+    const uint8_t b = raw64[60];
+    const uint8_t c = raw64[61];
+    const uint8_t d = raw64[62];
+    return (a == 0u && b == 12u && c == 88u && d == 102u)
+        || (a == 111u && b == 0u && c == 25u && d == 0u)
+        || (a == 111u && b == 0u && c == 0u && d == 0u);
+}
+
+constexpr uint8_t kClockSyncMasks[9] = {
+    0x00u, 0x04u, 0x08u, 0x0Cu, 0x14u, 0x18u, 0x1Cu, 0x20u, 0x24u
+};
+
 int decodeClockSyncFromRaw44(uint8_t raw44) {
-    // Bits 1..5 of byte 44 hold LFO 2 clock flags on synced factory patches; 0 = Free.
-    const uint8_t hi = static_cast<uint8_t>(raw44 & 0xFEu);
-    if (hi == 0u) return 0;
-    if (hi == 2u) return 1;
-    if (hi == 32u) return 2;
-    if (hi == 34u) return 3;
-    if (hi == 48u) return 4;
-    if (hi == 50u) return 5;
-    if (hi == 60u) return 6;
-    if (hi == 62u) return 7;
+    // Bits 2..5 hold inferred LFO 2 clock sync (bit 0 = GlideOn, bit 1 = LegatoGlide).
+    // 0x10 is left unmapped so ATC-X P453 (byte 44 = 17) decodes as Free.
+    const uint8_t bits = static_cast<uint8_t>(raw44 & 0x3Cu);
+    for (int i = 1; i < 9; ++i) {
+        if (bits == kClockSyncMasks[static_cast<size_t>(i)]) return i;
+    }
     return 0;
 }
 
 uint8_t encodeClockSyncMask(int clkDiv) {
-    static constexpr uint8_t kMasks[9] = { 0u, 2u, 32u, 34u, 48u, 50u, 60u, 62u, 62u };
-    return kMasks[static_cast<size_t>(std::clamp(clkDiv, 0, 8))];
+    return kClockSyncMasks[static_cast<size_t>(std::clamp(clkDiv, 0, 8))];
+}
+
+int inferBankHint(const uint8_t* bankPayload, int fallback) {
+    std::array<int, 4> counts{};
+    for (size_t i = 0; i < kBankPatchCount; ++i) {
+        const uint8_t b55 = bankPayload[i * kRawPatchBytes + 55];
+        if (b55 <= 3u) {
+            ++counts[static_cast<size_t>(b55)];
+        }
+    }
+    int best = -1;
+    int bestCount = 0;
+    for (int b = 0; b < 4; ++b) {
+        if (counts[static_cast<size_t>(b)] > bestCount) {
+            bestCount = counts[static_cast<size_t>(b)];
+            best = b;
+        }
+    }
+    return best >= 0 ? best : (fallback & 3);
+}
+
+std::string trimAsciiName(const uint8_t* data, size_t len) {
+    std::string out;
+    out.reserve(len);
+    for (size_t i = 0; i < len; ++i) {
+        const uint8_t ch = data[i];
+        if (ch >= 0x20u && ch <= 0x7Eu) {
+            out.push_back(static_cast<char>(ch));
+        }
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    size_t lead = 0;
+    while (lead < out.size() && out[lead] == ' ') ++lead;
+    return lead > 0 ? out.substr(lead) : out;
 }
 
 bool readVlq(const uint8_t* data, size_t len, size_t& pos, uint32_t& outVal) {
@@ -128,7 +171,7 @@ bool decodePatchRaw(const uint8_t* raw64, size_t len, Patch& outPatch,
     setClamped(ParamId::Lfo2Depth, raw64[6]);
     setClamped(ParamId::Lfo2Dest, (raw64[7] & 0x0Fu) <= 11u ? int(raw64[7] & 0x0Fu) : 7);
     setClamped(ParamId::Lfo2KeySync, (raw64[7] & 0x10u) != 0u ? 1 : 0);
-    setClamped(ParamId::Lfo2Wave, raw64[8] <= 5u ? int(raw64[8]) : int(raw64[8] & 0x07u));
+    setClamped(ParamId::Lfo2Wave, raw64[8] <= 5u ? int(raw64[8]) : 0);
     setClamped(ParamId::Osc1Freq, raw64[9]);
     setClamped(ParamId::Osc2Freq, raw64[10]);
     setClamped(ParamId::Osc2Fine, raw64[11]);
@@ -180,7 +223,8 @@ bool decodePatchRaw(const uint8_t* raw64, size_t len, Patch& outPatch,
     setClamped(ParamId::BendOscRange, raw64[42]);
     setClamped(ParamId::BendVcfAmount, raw64[43]);
     setClamped(ParamId::GlideOn, (raw64[44] & 0x01u) != 0u ? 1 : 0);
-    setClamped(ParamId::Lfo2ClockSync, decodeClockSyncFromRaw44(raw64[44]));
+    setClamped(ParamId::Lfo2ClockSync,
+               isLegacyEepromCluster(raw64) ? 0 : decodeClockSyncFromRaw44(raw64[44]));
 
     const uint8_t inv = raw64[45] <= 3u ? raw64[45] : 0u;
     setClamped(ParamId::Env1Invert, (inv & 0x01u) != 0u ? 1 : 0);
@@ -232,7 +276,7 @@ void applyParamToRaw(Patch& patch, ParamId id, int val) {
         case ParamId::Lfo1KeySync:
             patch.raw[3] = static_cast<uint8_t>((patch.raw[3] & 0xEFu) | (v != 0 ? 0x10u : 0x00u));
             return;
-        case ParamId::Lfo1Wave:          patch.raw[4] = u; return;
+        case ParamId::Lfo1Wave:          patch.raw[4] = static_cast<uint8_t>((patch.raw[4] & 0xF8u) | (u & 0x07u)); return;
         case ParamId::Lfo2Rate:          patch.raw[5] = u; return;
         case ParamId::Lfo2Depth:         patch.raw[6] = u; return;
         case ParamId::Lfo2Dest:
@@ -286,7 +330,7 @@ void applyParamToRaw(Patch& patch, ParamId id, int val) {
             patch.raw[44] = static_cast<uint8_t>((patch.raw[44] & 0xFEu) | (v != 0 ? 1u : 0u));
             return;
         case ParamId::Lfo2ClockSync:
-            patch.raw[44] = static_cast<uint8_t>((patch.raw[44] & 0x01u) | encodeClockSyncMask(v));
+            patch.raw[44] = static_cast<uint8_t>((patch.raw[44] & 0xC3u) | encodeClockSyncMask(v));
             return;
         case ParamId::Env1Invert:
             patch.raw[45] = static_cast<uint8_t>((patch.raw[45] & 0xFEu) | (v != 0 ? 1u : 0u));
@@ -313,6 +357,7 @@ void applyParamToRaw(Patch& patch, ParamId id, int val) {
             patch.raw[55] = static_cast<uint8_t>(std::clamp(v, 0, 3));
             return;
         case ParamId::SemFilterMode:
+            if (patch.get(ParamId::CartridgeType) != 1) return;
             if (v == 1) {
                 patch.raw[56] = 1u;
                 return;
@@ -333,9 +378,7 @@ void applyParamToRaw(Patch& patch, ParamId id, int val) {
     }
 }
 
-std::vector<uint8_t> encodeSingleSysex(const Patch& patch, int bankIdx, int slotIdx) {
-    (void)bankIdx;
-    (void)slotIdx;
+std::vector<uint8_t> encodeSingleSysex(const Patch& patch) {
     // Verified official Studio Electronics 74-byte single-patch dump header (ATCX_BassAndBooty11.mid):
     // F0 00 00 4D 02 00 00 00 01 <64 raw bytes> F7.
     std::vector<uint8_t> out(kSingleDumpBytes, 0u);
@@ -400,7 +443,7 @@ bool parseSysexStream(const uint8_t* data, size_t len, std::vector<Patch>& outPa
         if (!hasAtcHeader(msg, msgLen)) continue;
 
         if (msgLen == kBankDumpBytes && msg[5] == kCmdBankDump && msg[8] == kCountBankDump) {
-            const int bankHint = msg[kBankHeaderBytes + 55] <= 3u ? int(msg[kBankHeaderBytes + 55]) : (bankCounter & 3);
+            const int bankHint = inferBankHint(msg + kBankHeaderBytes, bankCounter);
             for (size_t i = 0; i < kBankPatchCount; ++i) {
                 Patch p;
                 if (!decodePatchRaw(msg + kBankHeaderBytes + i * kRawPatchBytes, kRawPatchBytes, p, bankHint, int(i))) {
@@ -461,7 +504,6 @@ bool loadSyxOrMidBuffer(const uint8_t* data, size_t len, std::vector<Patch>& out
     size_t pos = 8 + hdrLen;
     std::vector<uint8_t> extracted;
     bool assemblingSysex = false;
-    int pendingBank = -1;
     size_t added = 0;
 
     for (uint16_t t = 0; t < numTracks; ++t) {
@@ -472,6 +514,8 @@ bool loadSyxOrMidBuffer(const uint8_t* data, size_t len, std::vector<Patch>& out
 
         size_t p = pos + 8;
         uint8_t running = 0;
+        int pendingBank = -1;
+        std::string trackName;
         assemblingSysex = false;
         extracted.clear();
         while (p < trackEnd) {
@@ -481,6 +525,7 @@ bool loadSyxOrMidBuffer(const uint8_t* data, size_t len, std::vector<Patch>& out
 
             uint8_t st = data[p];
             if (st == 0xF0u || st == 0xF7u) {
+                running = 0;
                 ++p;
                 uint32_t mlen = 0;
                 if (!readVlq(data, trackEnd, p, mlen)) return false;
@@ -500,24 +545,42 @@ bool loadSyxOrMidBuffer(const uint8_t* data, size_t len, std::vector<Patch>& out
                 assemblingSysex = false;
                 const size_t before = outPatches.size();
                 if (parseSysexStream(extracted.data(), extracted.size(), outPatches)) {
+                    const size_t count = outPatches.size() - before;
+                    const bool isSingle = (count == 1);
                     for (size_t k = before; k < outPatches.size(); ++k) {
-                        if (pendingBank >= 0 && pendingBank <= 3 && outPatches[k].sourceBank != pendingBank) {
+                        const bool bankChanged = pendingBank >= 0 && pendingBank <= 3
+                            && outPatches[k].sourceBank != pendingBank;
+                        if (bankChanged) {
                             outPatches[k].sourceBank = pendingBank;
+                        }
+                        if (isSingle && !trackName.empty()) {
+                            outPatches[k].name = trackName;
+                            continue;
+                        }
+                        if (bankChanged && (!isSingle || outPatches[k].name.empty())) {
                             outPatches[k].name = factoryPatchName(pendingBank, outPatches[k].sourceSlot);
                         }
                     }
-                    added += outPatches.size() - before;
+                    added += count;
                 }
                 extracted.clear();
                 continue;
             }
 
             if (st == 0xFFu) {
+                running = 0;
                 if (p + 2 > trackEnd) return false;
+                const uint8_t metaType = data[p + 1];
                 p += 2;
                 uint32_t mlen = 0;
                 if (!readVlq(data, trackEnd, p, mlen)) return false;
                 if (p + mlen > trackEnd) return false;
+                if (metaType == 0x03u && mlen > 0) {
+                    const auto trimmed = trimAsciiName(data + p, mlen);
+                    if (!trimmed.empty()) {
+                        trackName = trimmed;
+                    }
+                }
                 p += mlen;
                 continue;
             }
@@ -526,6 +589,7 @@ bool loadSyxOrMidBuffer(const uint8_t* data, size_t len, std::vector<Patch>& out
                 running = st;
                 ++p;
             }
+            if (running == 0u) return false;
             const uint8_t kind = static_cast<uint8_t>(running & 0xF0u);
             if (kind == 0xC0u || kind == 0xD0u) {
                 if (p + 1 > trackEnd) return false;
@@ -547,13 +611,19 @@ bool loadSyxOrMidBuffer(const uint8_t* data, size_t len, std::vector<Patch>& out
 
 bool hasHardwareExportCaveats(const Patch& patch, std::string& outDetails) {
     outDetails.clear();
+    const char* extModel = kTrademarkFree ? "quad-filter hardware" : "ATC-X";
+    const char* stockModel = kTrademarkFree ? "1996 hardware" : "1996 ATC-1";
+    const char* svfName = kTrademarkFree ? "12dB SVF" : "SEM";
+    const char* accentName = kTrademarkFree ? "Diode Accent Macro (CC 119)" : "303 Accent Macro (CC 119)";
     if (patch.get(ParamId::CartridgeType) != 0) {
         outDetails += std::string("Active Filter Cartridge (")
                     + cartridgeShortLabel(patch.get(ParamId::CartridgeType))
-                    + ", written to byte 55 for ATC-X); ";
+                    + ", written to byte 55 for " + extModel + "); ";
     }
     if (patch.get(ParamId::SemFilterMode) != 0) {
-        outDetails += "SEM BP/HP/Notch mode (BP written to byte 56 for ATC-X; stock 1996 ATC-1 SEM is LP only); ";
+        outDetails += std::string(svfName) + " BP/HP/Notch mode (BP written to byte 56 for "
+                    + extModel + "; LP/HP on " + stockModel + " external cartridge, LP/BP on "
+                    + extModel + "); ";
     }
     if (patch.get(ParamId::ExtInLevel) != 0) {
         outDetails += "EXT IN Level; ";
@@ -562,7 +632,7 @@ bool hasHardwareExportCaveats(const Patch& patch, std::string& outDetails) {
         outDetails += "EXT IN GATE hold mode; ";
     }
     if (patch.get(ParamId::Accent303) != 0) {
-        outDetails += "303 Accent Macro (CC 119); ";
+        outDetails += std::string(accentName) + "; ";
     }
     if (patch.get(ParamId::NotePriority) == 2) {
         outDetails += "High note priority (exported as Last); ";

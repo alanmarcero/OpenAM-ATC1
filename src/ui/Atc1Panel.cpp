@@ -19,11 +19,24 @@ constexpr float kCartH = 140.0f;
 constexpr float kKeyDeckY = 440.0f;
 constexpr float kKeyDeckH = 244.0f;
 
-// Map measured 2U hardware mm (482.6 x 88.9 mm) directly onto 1440 x 256 logical px.
-float mmToX(float mm) { return mm * (Atc1Panel::kLogicalW / 482.6f); }
-float mmToY(float mm) { return kFaceY + mm * (kFaceH / 88.9f); }
-float mmToW(float mm) { return mm * (Atc1Panel::kLogicalW / 482.6f); }
-float mmToH(float mm) { return mm * (kFaceH / 88.9f); }
+// Uniform scale from measured 2U hardware mm (482.6 x 88.9 mm) centered in 1440 x 256 logical px.
+constexpr float kPxPerMm = kFaceH / 88.9f;
+constexpr float kFaceX = (Atc1Panel::kLogicalW - 482.6f * kPxPerMm) * 0.5f;
+float mmToX(float mm) { return kFaceX + mm * kPxPerMm; }
+float mmToY(float mm) { return kFaceY + mm * kPxPerMm; }
+float mmToW(float mm) { return mm * kPxPerMm; }
+float mmToH(float mm) { return mm * kPxPerMm; }
+
+std::string formatPatchLed3(int activeBank, int activeSlot) {
+    char buf[8]{};
+    if (activeBank >= OpenAMAtc1Processor::kFactoryBankCount) {
+        std::snprintf(buf, sizeof(buf), "U%02d", std::clamp(activeSlot + 1, 1, 99));
+        return buf;
+    }
+    const int num = activeBank * 128 + activeSlot + 1;
+    std::snprintf(buf, sizeof(buf), "%d", std::clamp(num, 1, 999));
+    return buf;
+}
 
 // Clean 25-key 1:1 QWERTY piano map (C3..C5, MIDI 48..72). Explicitly excludes ','.
 struct QwertyEntry {
@@ -179,7 +192,7 @@ void Atc1Panel::buildGeometry() {
         { 419.4f, kRowY[1], "sustain",    atc1::SectionId::SageGreen, -1 },
         { 442.2f, kRowY[1], "release",    atc1::SectionId::SageGreen, -1 },
         { 373.8f, kRowY[2], "attack",     atc1::SectionId::SageGreen, -1 },
-        { 396.6f, kRowY[2], "decay/rel",  atc1::SectionId::SageGreen, -1 },
+        { 396.6f, kRowY[2], "decay",      atc1::SectionId::SageGreen, -1 },
         { 419.4f, kRowY[2], "sustain",    atc1::SectionId::SageGreen, -1 },
         { 442.2f, kRowY[2], "target",     atc1::SectionId::CoralRed,  -1 }
     };
@@ -197,10 +210,11 @@ void Atc1Panel::buildGeometry() {
     }
 
     // Deck 2: 1U Visual 4-Cartridge Switcher Bay (y = 300..440).
-    cartSlotRects_[0] = {  86.0f, kCartY + 12.0f, 260.0f, 76.0f };
-    cartSlotRects_[1] = { 358.0f, kCartY + 12.0f, 260.0f, 76.0f };
-    cartSlotRects_[2] = { 822.0f, kCartY + 12.0f, 260.0f, 76.0f };
-    cartSlotRects_[3] = { 1094.0f, kCartY + 12.0f, 260.0f, 76.0f };
+    cartSlotRects_[0] = {  86.0f, kCartY + 15.0f, 260.0f, 73.0f };
+    cartSlotRects_[1] = { 358.0f, kCartY + 15.0f, 260.0f, 73.0f };
+    cartSlotRects_[2] = { 822.0f, kCartY + 15.0f, 260.0f, 73.0f };
+    cartSlotRects_[3] = { 1094.0f, kCartY + 15.0f, 260.0f, 73.0f };
+    medallionRect_    = { kLogicalW * 0.5f - 35.0f, kCartY + 11.0f, 70.0f, 70.0f };
     semModBarRect_    = { 358.0f, kCartY + 96.0f, 260.0f, 32.0f };
     accent303BarRect_ = { 822.0f, kCartY + 96.0f, 260.0f, 32.0f };
     scopeRect_        = { 634.0f, kCartY + 96.0f, 172.0f, 32.0f };
@@ -348,14 +362,16 @@ void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
     // DECK 1: 2U BLACK CLASSIC ATC-1 FACEPLATE STATIC ARTWORK (y = 44..300)
     // =========================================================================
     const float earW = mmToW(27.8f);
+    const float mx0 = mmToX(27.8f);
+    const float mx1 = mmToX(454.8f);
     g.setColour(juce::Colour(kColRackEar));
-    g.fillRect(0.0f, kFaceY, earW, kFaceH);
-    g.fillRect(kLogicalW - earW, kFaceY, earW, kFaceH);
+    g.fillRect(0.0f, kFaceY, mx0, kFaceH);
+    g.fillRect(mx1, kFaceY, kLogicalW - mx1, kFaceH);
     g.setColour(juce::Colour(0x1effffff));
-    g.drawLine(earW, kFaceY, earW, kFaceY + kFaceH, 1.0f);
-    g.drawLine(kLogicalW - earW, kFaceY, kLogicalW - earW, kFaceY + kFaceH, 1.0f);
+    g.drawLine(mx0, kFaceY, mx0, kFaceY + kFaceH, 1.0f);
+    g.drawLine(mx1, kFaceY, mx1, kFaceY + kFaceH, 1.0f);
 
-    // Rack ears: milled oval slots + subtly varied recessed Phillips rack screws.
+    // Rack ears: milled oval slots (no middle rack screws on Black Classic 2U hardware).
     const float slotW = mmToW(10.2f);
     const float slotH = mmToH(6.4f);
     const float slotXs[2] = { mmToX(12.0f), mmToX(470.6f) };
@@ -365,12 +381,8 @@ void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
             drawRackSlot(g, { sx - slotW * 0.5f, sy - slotH * 0.5f, slotW, slotH });
         }
     }
-    drawRackScrew(g, mmToX(21.5f), mmToY(44.45f), 6.2f, 0.25f);
-    drawRackScrew(g, mmToX(461.1f), mmToY(44.45f), 6.2f, 0.92f);
 
     // Crisp white hairline outer membrane frame & 6 vertical section dividers.
-    const float mx0 = mmToX(27.8f);
-    const float mx1 = mmToX(454.8f);
     const float my0 = mmToY(3.4f);
     const float my1 = mmToY(85.6f);
     g.setColour(juce::Colour(kColHairline).withAlpha(0.92f));
@@ -405,8 +417,8 @@ void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
 
     // Authentic white silkscreen connecting routing lines & row numbers.
     g.setColour(juce::Colour(kColHairline).withAlpha(0.82f));
-    // midi clk -> LFO 2 row line (terminates cleanly at divider without crossing numeral '2').
-    g.drawLine(mmToX(93.8f), mmToY(48.6f), mmToX(98.9f), mmToY(48.6f), 1.1f);
+    // midi clk -> LFO 2 row line extending across the divider toward the LFO 2 rate pad.
+    g.drawLine(mmToX(93.8f), mmToY(48.6f), mmToX(104.2f), mmToY(48.6f), 1.1f);
 
     // Authentic FILTER -> ENVELOPES silkscreen routing:
     // invert -> forked vertical trunk pointing to Row 1 (ENV 1 / VCF) and Row 3 (ENV 3).
@@ -446,8 +458,8 @@ void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
     // Row index numerals (LFO 1/2, OSC 1/2).
     g.setFont(fontHeader(10.5f));
     g.setColour(juce::Colour(kColInkLight).withAlpha(0.84f));
-    g.drawText("1", juce::Rectangle<float>(mmToX(99.5f), mmToY(22.2f), 12.0f, 14.0f), juce::Justification::centred, false);
-    g.drawText("2", juce::Rectangle<float>(mmToX(99.5f), mmToY(46.0f), 12.0f, 14.0f), juce::Justification::centred, false);
+    g.drawText("1", juce::Rectangle<float>(mmToX(99.5f), mmToY(19.6f), 12.0f, 13.0f), juce::Justification::centred, false);
+    g.drawText("2", juce::Rectangle<float>(mmToX(99.5f), mmToY(42.4f), 12.0f, 13.0f), juce::Justification::centred, false);
     g.drawText("1", juce::Rectangle<float>(mmToX(219.2f), mmToY(22.2f), 12.0f, 14.0f), juce::Justification::centred, false);
     g.drawText("2", juce::Rectangle<float>(mmToX(219.2f), mmToY(46.0f), 12.0f, 14.0f), juce::Justification::centred, false);
 
@@ -466,7 +478,6 @@ void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
 
     const juce::Rectangle<float> subBox(mx1 - 124.0f, my1 - 14.0f, 118.0f, 12.0f);
     g.setColour(juce::Colour(kColInkLight).withAlpha(0.78f));
-    g.drawRect(subBox, 0.85f);
     g.setFont(fontPad(8.6f));
     g.drawText(brandSubtitleText(), subBox, juce::Justification::centred, false);
 
@@ -491,15 +502,15 @@ void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
     g.drawLine(earW, kCartY + 3.0f, earW, kCartY + kCartH, 1.0f);
     g.drawLine(kLogicalW - earW, kCartY + 3.0f, kLogicalW - earW, kCartY + kCartH, 1.0f);
 
-    drawRackScrew(g, mmToX(14.0f), kCartY + 32.0f, 5.8f, 0.55f);
-    drawRackScrew(g, mmToX(14.0f), kCartY + 108.0f, 5.8f, 1.25f);
-    drawRackScrew(g, mmToX(468.6f), kCartY + 32.0f, 5.8f, 0.15f);
-    drawRackScrew(g, mmToX(468.6f), kCartY + 108.0f, 5.8f, 0.78f);
+    drawRackScrew(g, earW * 0.5f, kCartY + 32.0f, 5.8f, 0.55f);
+    drawRackScrew(g, earW * 0.5f, kCartY + 108.0f, 5.8f, 1.25f);
+    drawRackScrew(g, kLogicalW - earW * 0.5f, kCartY + 32.0f, 5.8f, 0.15f);
+    drawRackScrew(g, kLogicalW - earW * 0.5f, kCartY + 108.0f, 5.8f, 0.78f);
 
-    // Central circular blue/yellow STUDIO ELECTRONICS SELECTOR medallion (from real 1U unit photos).
-    const float medCx = kLogicalW * 0.5f;
-    const float medCy = kCartY + 50.0f;
-    const float medR = 37.0f;
+    // Central circular blue/yellow STUDIO ELECTRONICS SELECTOR medallion (clickable to cycle cartridges).
+    const float medCx = medallionRect_.getCentreX();
+    const float medCy = medallionRect_.getCentreY();
+    const float medR = medallionRect_.getWidth() * 0.5f;
     g.setColour(juce::Colour(0xff090b0f));
     g.fillEllipse(medCx - medR - 3.0f, medCy - medR - 3.0f, (medR + 3.0f) * 2.0f, (medR + 3.0f) * 2.0f);
     juce::ColourGradient medGrad(
@@ -510,20 +521,27 @@ void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
     g.setColour(sectionColour(atc1::SectionId::Yellow).withAlpha(0.88f));
     g.drawEllipse(medCx - medR, medCy - medR, medR * 2.0f, medR * 2.0f, 1.8f);
     g.setColour(juce::Colour(0xff9ad2ff));
-    g.setFont(fontPad(7.8f));
+    g.setFont(fontPad(7.5f));
     g.drawText(selectorMedallionTop(),
-               juce::Rectangle<float>(medCx - medR + 4.0f, medCy - 17.0f, (medR - 4.0f) * 2.0f, 12.0f),
+               juce::Rectangle<float>(medCx - medR + 4.0f, medCy - 16.0f, (medR - 4.0f) * 2.0f, 12.0f),
                juce::Justification::centred, false);
     g.setColour(sectionColour(atc1::SectionId::Yellow));
-    g.setFont(fontHeader(11.0f));
+    g.setFont(fontHeader(10.6f));
     g.drawText(selectorMedallionBottom(),
-               juce::Rectangle<float>(medCx - medR + 4.0f, medCy - 3.0f, (medR - 4.0f) * 2.0f, 15.0f),
+               juce::Rectangle<float>(medCx - medR + 4.0f, medCy - 3.0f, (medR - 4.0f) * 2.0f, 14.0f),
                juce::Justification::centred, false);
     g.setColour(juce::Colour(kColInkLight).withAlpha(0.75f));
-    g.setFont(fontPad(8.0f));
+    g.setFont(fontPad(7.8f));
     g.drawText("A  B  C  D",
-               juce::Rectangle<float>(medCx - medR + 6.0f, medCy + 13.0f, (medR - 6.0f) * 2.0f, 11.0f),
+               juce::Rectangle<float>(medCx - medR + 6.0f, medCy + 12.0f, (medR - 6.0f) * 2.0f, 11.0f),
                juce::Justification::centred, false);
+    if (!kTrademarkFree) {
+        g.setColour(juce::Colour(kColWordmarkBlue).withAlpha(0.92f));
+        g.setFont(fontPad(7.6f).italicised());
+        g.drawText("THE FUTURE OF ANALOG",
+                   juce::Rectangle<float>(medCx - 80.0f, kCartY + 84.5f, 160.0f, 10.0f),
+                   juce::Justification::centred, false);
+    }
 
     // Etched spec plates under MINI (slot 0) and 2600 (slot 3).
     auto drawSpecPlate = [&](juce::Rectangle<float> r, const juce::String& txt, juce::Colour accent) {
@@ -538,7 +556,7 @@ void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
     drawSpecPlate({ 86.0f, kCartY + 96.0f, 260.0f, 32.0f },
                   "24 dB/OCT LADDER  //  SELF-OSC > 100", cartridgeAccent(0));
     drawSpecPlate({ 1094.0f, kCartY + 96.0f, 260.0f, 32.0f },
-                  kTrademarkFree ? "24 dB/OCT ARP  //  OPEN > 20 kHz" : "24 dB/OCT 4075  //  OPEN > 20 kHz",
+                  kTrademarkFree ? "24 dB/OCT OTA  //  OPEN > 20 kHz" : "24 dB/OCT 4075  //  OPEN > 20 kHz",
                   cartridgeAccent(3));
 
     // =========================================================================
@@ -737,30 +755,26 @@ void Atc1Panel::paintFaceplateDynamic(juce::Graphics& g) const {
     // Central 3-character RED 7-segment LED display.
     std::string ledText;
     if (snap_.saveArmed) {
-        ledText = "SAV";
+        const bool blinkOff = !deterministicSnapshot_ && ((blinkTick_ / 10) % 2 == 1);
+        ledText = blinkOff ? "   " : formatPatchLed3(snap_.activeBank, snap_.activeSlot);
     }
-    if (!snap_.saveArmed && !deterministicSnapshot_ && ledBannerTicks_ > 0 && !ledBannerText_.empty()) {
+    if (!snap_.saveArmed && !deterministicSnapshot_ && ledBannerTicks_ != 0 && !ledBannerText_.empty()) {
         ledText = ledBannerText_;
     }
     if (ledText.empty() && snap_.selectedPad == atc1::PadExitBank) {
-        char buf[8]{};
-        const int num = (snap_.activeBank < 4)
-            ? (snap_.activeBank * 128 + snap_.activeSlot + 1)
-            : (snap_.activeSlot + 1);
-        std::snprintf(buf, sizeof(buf), "%03d", std::clamp(num, 1, 999));
-        ledText = buf;
+        ledText = formatPatchLed3(snap_.activeBank, snap_.activeSlot);
     }
     if (ledText.empty()) {
         ledText = atc1::formatLed3(snap_.activeEditParam, snap_.paramValue(snap_.activeEditParam));
     }
-    const bool inEditMode = (snap_.selectedPad != atc1::PadExitBank);
-    drawSevenSegDisplay(g, ledBezelRect_, ledText, inEditMode, snap_.saveArmed,
+    const bool editDots = (snap_.selectedPad != atc1::PadExitBank) || snap_.isEdited;
+    drawSevenSegDisplay(g, ledBezelRect_, ledText, editDots, editDots,
                         deterministicSnapshot_ ? false : snap_.midiLedLit);
 
-    // Central fluted "Se" rotary optical encoder ("Q-Knob").
+    // Central fluted rotary optical encoder (plain brushed-silver cap on production Black Classic units).
     const float encR = encoderRect_.getWidth() * 0.5f;
     drawSeEncoder(g, encoderRect_.getCentreX(), encoderRect_.getCentreY(),
-                  encR, encR * 0.74f, encoderAngle_, true, dragMode_ == DragMode::Encoder);
+                  encR, encR * 0.74f, encoderAngle_, false, dragMode_ == DragMode::Encoder);
 
     // All 50 pastel membrane switches.
     for (int i = 0; i < atc1::kNumFrontPads; ++i) {
@@ -802,15 +816,15 @@ void Atc1Panel::paintCartridgeBayDynamic(juce::Graphics& g) const {
         const bool isAct = (activeCart == i);
         drawCartridgeUnit(g, r, i, isAct, hoveredCart_ == i);
 
-        // Slot letter + glowing red jewel LED cleanly clear of the cartridge accent bar.
+        // Centered top A/B/C/D slot letter + glowing red jewel LED on funnel edge.
+        g.setColour(isAct ? juce::Colours::white : juce::Colour(kColInkDim));
+        g.setFont(fontHeader(9.4f));
+        g.drawText(kSlotLetters[i],
+                   juce::Rectangle<float>(r.getCentreX() - 10.0f, kCartY + 3.5f, 20.0f, 11.0f),
+                   juce::Justification::centred, false);
         const float ledX = (i < 2) ? (r.getRight() - 17.0f) : (r.getX() + 17.0f);
         const float ledY = r.getY() + 14.0f;
         drawJewelLed(g, ledX, ledY, 3.4f, isAct);
-        g.setColour(isAct ? juce::Colours::white : juce::Colour(kColInkDim));
-        g.setFont(fontHeader(9.5f));
-        g.drawText(kSlotLetters[i],
-                   juce::Rectangle<float>(ledX - 8.0f, ledY + 6.5f, 16.0f, 11.0f),
-                   juce::Justification::centred, false);
     }
 
     // SEM miniature hardware SVF MOD toggle (LP / BP / HP / NTC) beneath S.E.M. cartridge.
@@ -1033,7 +1047,8 @@ bool Atc1Panel::snapshotsDiffer(const OpenAMAtc1Processor::UiSnapshot& a,
     if (a.activeBank != b.activeBank || a.activeSlot != b.activeSlot || a.bankPatchCount != b.bankPatchCount) return true;
     if (a.patchName != b.patchName) return true;
     if (a.selectedPad != b.selectedPad || a.selectedSubPress != b.selectedSubPress || a.activeEditParam != b.activeEditParam) return true;
-    if (a.holdExitBank != b.holdExitBank || a.saveArmed != b.saveArmed || a.compareActive != b.compareActive) return true;
+    if (a.holdExitBank != b.holdExitBank || a.holdSave != b.holdSave || a.saveArmed != b.saveArmed
+        || a.isEdited != b.isEdited || a.compareActive != b.compareActive) return true;
     if (std::abs(a.pitchBend - b.pitchBend) > 1e-4f || std::abs(a.modWheel - b.modWheel) > 1e-4f) return true;
     if (a.heldNotesLo != b.heldNotesLo || a.heldNotesHi != b.heldNotesHi) return true;
     if (a.isLearningCc != b.isLearningCc || a.learningParamId != b.learningParamId) return true;
@@ -1068,13 +1083,20 @@ void Atc1Panel::refreshSnapshot(bool forceRepaint) {
 }
 
 void Atc1Panel::timerCallback() {
-    bool bannerEnded = false;
+    bool needsRepaint = false;
     if (ledBannerTicks_ > 0) {
         --ledBannerTicks_;
         if (ledBannerTicks_ == 0) {
             ledBannerText_.clear();
-            bannerEnded = true;
+            needsRepaint = true;
         }
+    }
+    if (snap_.saveArmed && !deterministicSnapshot_) {
+        ++blinkTick_;
+        if ((blinkTick_ % 10) == 0) needsRepaint = true;
+    }
+    if (!snap_.saveArmed) {
+        blinkTick_ = 0;
     }
     if (repeatStepDir_ != 0) {
         ++repeatTicks_;
@@ -1082,11 +1104,12 @@ void Atc1Panel::timerCallback() {
             processor_.uiStepProgram(repeatStepDir_);
         }
     }
-    refreshSnapshot(bannerEnded);
+    refreshSnapshot(needsRepaint);
 }
 
 void Atc1Panel::beginActiveParamGesture(const juce::String& apvtsId) {
     endActiveParamGesture();
+    processor_.uiClearSaveArmed();
     processor_.midiCc().clearOverride(apvtsId);
     if (auto* param = dynamic_cast<juce::RangedAudioParameter*>(processor_.apvts().getParameter(apvtsId))) {
         param->beginChangeGesture();
@@ -1113,6 +1136,7 @@ void Atc1Panel::applyDiscreteEditorParam(atc1::ParamId id, int newVal) {
     beginActiveParamGesture(s.apvtsId);
     setActiveParamNorm(atc1::paramToNorm(s, clamped));
     endActiveParamGesture();
+    processor_.uiTransmitParamCc(id, clamped);
     refreshSnapshot();
 }
 
@@ -1185,7 +1209,7 @@ void Atc1Panel::openPatchMenu(juce::Rectangle<float> logicalAnchor) {
         for (int i = 0; i < count; ++i) {
             const int num = (b < 4) ? (b * 128 + i + 1) : (i + 1);
             const juce::String label = juce::String(num).paddedLeft('0', 3) + "  " + processor_.getPatchName(b, i);
-            const int itemId = (b + 1) * 1000 + i + 1;
+            const int itemId = (b << 16) | (i + 1);
             sub.addItem(itemId, label, true, snap_.activeBank == b && snap_.activeSlot == i);
         }
         root.addSubMenu(processor_.getBankName(b), sub);
@@ -1197,8 +1221,8 @@ void Atc1Panel::openPatchMenu(juce::Rectangle<float> logicalAnchor) {
             .withDeletionCheck(*this),
         [safe](int res) {
             if (safe == nullptr || res <= 0) return;
-            const int bank = (res / 1000) - 1;
-            const int slot = (res % 1000) - 1;
+            const int bank = res >> 16;
+            const int slot = (res & 0xFFFF) - 1;
             safe->processor_.uiSelectProgram(bank, slot);
             safe->refreshSnapshot();
         });
@@ -1207,7 +1231,10 @@ void Atc1Panel::openPatchMenu(juce::Rectangle<float> logicalAnchor) {
 void Atc1Panel::triggerImportDialog() {
     auto home = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
     auto start = home.getChildFile("Downloads").isDirectory() ? home.getChildFile("Downloads") : home;
-    auto* fc = new juce::FileChooser("Import ATC-1 Patches (.atc1, .syx, .mid, .zip)", start,
+    auto* fc = new juce::FileChooser(
+        kTrademarkFree ? "Import OpenAM-ATC1 Patches (.atc1, .syx, .mid, .zip)"
+                       : "Import ATC-1 Patches (.atc1, .syx, .mid, .zip)",
+        start,
                                      "*.atc1;*.syx;*.mid;*.zip", true, false, &pfio::window(*this));
     juce::Component::SafePointer<Atc1Panel> safe(this);
     fc->launchAsync(
@@ -1280,7 +1307,10 @@ void Atc1Panel::triggerExportDialog() {
     const auto suggested = dir.getChildFile(
         juce::File::createLegalFileName(snap_.patchName.isEmpty() ? "ATC1_Patch" : snap_.patchName) + ".syx");
 
-    auto* fc = new juce::FileChooser("Export Authentic ATC-1 Single Patch (.syx)", suggested,
+    auto* fc = new juce::FileChooser(
+        kTrademarkFree ? "Export OpenAM-ATC1 Single Patch (.syx)"
+                       : "Export Authentic ATC-1 Single Patch (.syx)",
+        suggested,
                                      "*.syx", true, false, &pfio::window(*this));
     juce::Component::SafePointer<Atc1Panel> safe(this);
     fc->launchAsync(
@@ -1310,7 +1340,10 @@ void Atc1Panel::triggerExportBankDialog() {
         : ("ATC1_Bank_" + juce::String(std::clamp(snap_.activeBank, 0, 3) + 1) + ".syx");
     const auto suggested = dir.getChildFile(bankFileName);
 
-    auto* fc = new juce::FileChooser("Export Authentic ATC-1 128-Patch Bank (.syx)", suggested,
+    auto* fc = new juce::FileChooser(
+        kTrademarkFree ? "Export OpenAM-ATC1 128-Patch Bank (.syx)"
+                       : "Export Authentic ATC-1 128-Patch Bank (.syx)",
+        suggested,
                                      "*.syx", true, false, &pfio::window(*this));
     juce::Component::SafePointer<Atc1Panel> safe(this);
     fc->launchAsync(
@@ -1463,6 +1496,10 @@ void Atc1Panel::mouseDown(const juce::MouseEvent& e) {
         }
         dragMode_ = DragMode::Encoder;
         dragStartY_ = pt.y;
+        dragStartAngle_ = encoderAngle_;
+        ledBannerTicks_ = 0;
+        ledBannerText_.clear();
+        processor_.uiClearSaveArmed();
         if (snap_.selectedPad == atc1::PadExitBank) {
             dragStartVal_ = 0.0f;
             return;
@@ -1480,29 +1517,80 @@ void Atc1Panel::mouseDown(const juce::MouseEvent& e) {
     for (int i = 0; i < atc1::kNumFrontPads; ++i) {
         if (!pads_[static_cast<size_t>(i)].rect.contains(pt)) continue;
         if (menuTrig) {
-            const auto pid = atc1::padToParam(i, (snap_.selectedPad == i) ? snap_.selectedSubPress : 0);
-            if (pid != atc1::ParamId::Count) {
-                openUnifiedMenu(atc1::spec(pid).apvtsId, pads_[static_cast<size_t>(i)].rect);
+            const int numSub = atc1::padSubPressCount(i);
+            std::vector<juce::String> ids;
+            for (int sub = 0; sub < numSub; ++sub) {
+                const auto pid = atc1::padToParam(i, sub);
+                if (pid != atc1::ParamId::Count) {
+                    ids.emplace_back(atc1::spec(pid).apvtsId);
+                }
+            }
+            if (ids.size() == 1) {
+                openUnifiedMenu(ids.front(), pads_[static_cast<size_t>(i)].rect);
+            }
+            if (ids.size() > 1) {
+                endActiveParamGesture();
+                dragMode_ = DragMode::None;
+                dragEditorSlot_ = -1;
+                processor_.midiCc().showMenu(std::move(ids), *this);
             }
             return;
         }
         pressedPad_ = i;
+        ledBannerTicks_ = 0;
+        ledBannerText_.clear();
+        if (i == atc1::PadSave && e.mods.isShiftDown()) {
+            processor_.uiToggleCompareOrMidiCh();
+            refreshSnapshot();
+            if (!deterministicSnapshot_) {
+                const bool isMidiCh = (snap_.activeEditParam == atc1::ParamId::MidiChannel);
+                ledBannerText_ = snap_.compareActive ? "CnP" : (isMidiCh ? "CHn" : "Edt");
+                ledBannerTicks_ = isMidiCh ? -1 : 20;
+                repaint();
+            }
+            return;
+        }
         if (i == atc1::PadExitBank) {
             processor_.uiSetHoldExitBank(true);
             dragMode_ = DragMode::PadHoldExit;
         }
+        if (i == atc1::PadSave) {
+            processor_.uiSetHoldSave(true);
+            dragMode_ = DragMode::PadHoldSave;
+        }
         processor_.uiPressPad(i);
         refreshSnapshot();
-        const char* banner = atc1::padSelectBannerLed3(i, snap_.selectedSubPress);
-        if (banner != nullptr && !deterministicSnapshot_) {
-            ledBannerText_ = banner;
-            ledBannerTicks_ = 20;
-            repaint();
+        if (!deterministicSnapshot_) {
+            if (i == atc1::PadInvert) {
+                static constexpr const char* kInv[4] = { "OFF", "UCF", "En3", "F-3" };
+                const int mask = (snap_.paramValue(atc1::ParamId::Env1Invert) != 0 ? 1 : 0)
+                               | (snap_.paramValue(atc1::ParamId::Env3Invert) != 0 ? 2 : 0);
+                ledBannerText_ = kInv[mask];
+                ledBannerTicks_ = -1;
+                repaint();
+            }
+            if (i != atc1::PadInvert) {
+                const char* banner = atc1::padSelectBannerLed3(i, snap_.selectedSubPress);
+                if (banner != nullptr) {
+                    ledBannerText_ = banner;
+                    ledBannerTicks_ = -1; // Sticky until encoder turn or next pad press (manual p. 13).
+                    repaint();
+                }
+            }
         }
         return;
     }
 
     // Deck 2: 1U Visual 4-Cartridge Switcher Bay.
+    if (medallionRect_.contains(pt)) {
+        if (menuTrig) {
+            openUnifiedMenu(atc1::spec(atc1::ParamId::CartridgeType).apvtsId, medallionRect_);
+            return;
+        }
+        applyDiscreteEditorParam(atc1::ParamId::CartridgeType,
+                                 (snap_.paramValue(atc1::ParamId::CartridgeType) + 1) % 4);
+        return;
+    }
     for (int i = 0; i < 4; ++i) {
         if (!cartSlotRects_[static_cast<size_t>(i)].contains(pt)) continue;
         if (menuTrig) {
@@ -1668,15 +1756,19 @@ void Atc1Panel::mouseDrag(const juce::MouseEvent& e) {
         const float pxPerFull = fine ? 520.0f : 155.0f;
         const float deltaVal = ((dragStartY_ - pt.y) / pxPerFull) * span;
         const int target = atc1::clampParam(sp, juce::roundToInt(dragStartVal_ + deltaVal));
+        const int prev = snap_.paramValue(slot.id);
         setActiveParamNorm(atc1::paramToNorm(sp, target));
+        if (target != prev) processor_.uiTransmitParamCc(slot.id, target);
         refreshSnapshot();
         return;
     }
 
     if (dragMode_ == DragMode::Encoder) {
         ledBannerTicks_ = 0;
+        ledBannerText_.clear();
+        processor_.uiClearSaveArmed();
         const float dy = dragStartY_ - pt.y;
-        encoderAngle_ = 0.35f + dy * 0.03f;
+        encoderAngle_ = dragStartAngle_ + dy * 0.03f;
         if (snap_.selectedPad == atc1::PadExitBank) {
             const int step = juce::roundToInt(dy / 20.0f);
             const int prevStep = juce::roundToInt(dragStartVal_);
@@ -1691,7 +1783,9 @@ void Atc1Panel::mouseDrag(const juce::MouseEvent& e) {
         const float span = static_cast<float>(std::max(1, sp.maxVal - sp.minVal));
         const float pxPerFull = fine ? 520.0f : 160.0f;
         const int target = atc1::clampParam(sp, juce::roundToInt(dragStartVal_ + (dy / pxPerFull) * span));
+        const int prev = snap_.paramValue(snap_.activeEditParam);
         setActiveParamNorm(atc1::paramToNorm(sp, target));
+        if (target != prev) processor_.uiTransmitParamCc(snap_.activeEditParam, target);
         refreshSnapshot();
         return;
     }
@@ -1743,11 +1837,12 @@ void Atc1Panel::mouseDrag(const juce::MouseEvent& e) {
             return;
         }
         if (note != activeMouseKey_) {
-            if (activeMouseKey_ >= 0) {
-                processor_.uiNoteOff(activeMouseKey_);
-            }
+            const int prevKey = activeMouseKey_;
             activeMouseKey_ = note;
             processor_.uiNoteOn(note, vel);
+            if (prevKey >= 0) {
+                processor_.uiNoteOff(prevKey);
+            }
             repaint();
         }
     }
@@ -1765,6 +1860,9 @@ void Atc1Panel::mouseUp(const juce::MouseEvent& e) {
     if (pressedPad_ >= 0) {
         if (pressedPad_ == atc1::PadExitBank) {
             processor_.uiSetHoldExitBank(false);
+        }
+        if (pressedPad_ == atc1::PadSave) {
+            processor_.uiSetHoldSave(false);
         }
         pressedPad_ = -1;
     }
@@ -1882,6 +1980,8 @@ void Atc1Panel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheel
     // Central Q-Knob encoder wheel.
     if (encoderRect_.contains(pt)) {
         ledBannerTicks_ = 0;
+        ledBannerText_.clear();
+        processor_.uiClearSaveArmed();
         encoderAngle_ += static_cast<float>(dir) * 0.22f;
         if (snap_.selectedPad == atc1::PadExitBank || snap_.holdExitBank) {
             processor_.uiStepEncoder(dir);
@@ -1967,6 +2067,11 @@ void Atc1Panel::releaseAllPerformanceInputs() {
 
     if (dragMode_ == DragMode::PadHoldExit) {
         processor_.uiSetHoldExitBank(false);
+        dragMode_ = DragMode::None;
+    }
+
+    if (dragMode_ == DragMode::PadHoldSave) {
+        processor_.uiSetHoldSave(false);
         dragMode_ = DragMode::None;
     }
 

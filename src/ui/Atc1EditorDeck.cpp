@@ -384,9 +384,22 @@ void Atc1EditorDeck::paint(juce::Graphics& g,
         inspectText = "MIDI CC LEARN ACTIVE: WIGGLE ANY HARDWARE CC TO BIND [" + snap.learningParamId + "]";
     }
     if (!snap.isLearningCc) {
-        const juce::String ccTag = (isp.nativeCc != atc1::kNoCc)
-            ? ("CC " + juce::String(static_cast<int>(isp.nativeCc)))
-            : "SYSEX";
+        const int cc = snap.assignedCc[static_cast<size_t>(inspectId)];
+        juce::String ccTag = "SYSEX";
+        if (cc >= 0) {
+            ccTag = "CC " + juce::String(cc);
+        }
+        if (cc < 0) {
+            auto ccUsed = [&](int candidate) {
+                for (int assigned : snap.assignedCc) {
+                    if (assigned == candidate) return true;
+                }
+                return false;
+            };
+            if (inspectId == atc1::ParamId::GlideTime && !ccUsed(5)) ccTag = "CC 5";
+            if (inspectId == atc1::ParamId::PatchVolume && !ccUsed(7)) ccTag = "CC 7";
+            if (inspectId == atc1::ParamId::GlideOn && !ccUsed(65)) ccTag = "CC 65";
+        }
         inspectText = juce::String(isp.fullName).toUpperCase()
                     + "  [" + ccTag + "]   =   "
                     + juce::String(atc1::formatOption(isp, iVal));

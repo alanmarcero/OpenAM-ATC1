@@ -77,7 +77,8 @@ private:
         PitchWheel,
         ModWheel,
         Keybed,
-        PadHoldExit
+        PadHoldExit,
+        PadHoldSave
     };
 
     struct PadVisual {
@@ -161,6 +162,7 @@ private:
     std::array<PadVisual, atc1::kNumFrontPads> pads_{};
 
     std::array<juce::Rectangle<float>, 4> cartSlotRects_{};
+    juce::Rectangle<float> medallionRect_;
     juce::Rectangle<float> semModBarRect_;
     juce::Rectangle<float> accent303BarRect_;
     juce::Rectangle<float> scopeRect_;
@@ -184,6 +186,7 @@ private:
     float dragStartY_ = 0.0f;
     float dragStartX_ = 0.0f;
     float dragStartVal_ = 0.0f;
+    float dragStartAngle_ = 0.35f;
     float encoderAngle_ = 0.35f;
     int activeMouseKey_ = -1;
     float wheelVisualPitch_ = 0.0f;
@@ -193,6 +196,7 @@ private:
     int repeatStepDir_ = 0;
     int repeatTicks_ = 0;
     int ledBannerTicks_ = 0;
+    int blinkTick_ = 0;
     std::string ledBannerText_;
 
     // Active 1:1 JUCE parameter gesture guard.

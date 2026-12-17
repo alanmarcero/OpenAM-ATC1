@@ -32,12 +32,15 @@ public:
         int bankPatchCount = 128;
         juce::String bankName;
         juce::String patchName;
-        int selectedPad = atc1::PadVcfFreq;
+        int selectedPad = atc1::PadExitBank;
         int selectedSubPress = 0;
         atc1::ParamId activeEditParam = atc1::ParamId::VcfCutoff;
         bool holdExitBank = false;
+        bool holdSave = false;
         bool saveArmed = false;
+        bool isEdited = false;
         bool compareActive = false;
+        std::array<int, atc1::kParamCount> assignedCc{};
         float pitchBend = 0.0f;
         float modWheel = 0.0f;
         uint64_t heldNotesLo = 0;
@@ -73,7 +76,7 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 2.5; }
+    double getTailLengthSeconds() const override { return 15.0; }
 
     int getNumPrograms() override;
     int getCurrentProgram() override;
@@ -88,8 +91,12 @@ public:
     UiSnapshot getUiSnapshot() const;
 
     void uiSetParam(atc1::ParamId id, int rawValue);
+    void uiTransmitParamCc(atc1::ParamId id, int rawValue);
     void uiPressPad(int padIndex);
     void uiSetHoldExitBank(bool held);
+    void uiSetHoldSave(bool held);
+    void uiClearSaveArmed();
+    void uiToggleCompareOrMidiCh();
     void uiStepEncoder(int deltaSteps);
     void uiSelectProgram(int bankIndex, int slotIndex);
     void uiStepProgram(int delta);
@@ -143,20 +150,26 @@ public:
 
 private:
     enum class CmdKind : uint8_t {
-        Param = 0,
-        NoteOn,
+        NoteOn = 0,
         NoteOff,
         PitchWheel14,
         ModWheelCc1,
         Panic,
-        ResetAllControllers
+        ResetAllControllers,
+        TxCc
     };
 
     struct UiCommand {
-        CmdKind kind = CmdKind::Param;
+        CmdKind kind = CmdKind::NoteOn;
         int arg1 = 0;
         int arg2 = 0;
     };
+
+    struct AudioPatchSlot {
+        std::array<uint8_t, atc1::kRawPatchBytes> raw{};
+        std::array<int, atc1::kParamCount> params{};
+    };
+    static_assert(std::is_trivially_copyable_v<AudioPatchSlot>);
 
     struct AudioPendingEvent {
         std::array<uint8_t, atc1::kRawPatchBytes> raw{};
@@ -189,7 +202,8 @@ private:
     void pushAudioPendingEvent(const AudioPendingEvent& ev) noexcept;
     void discardPendingAudioChangesLocked() const;
     void reconcilePendingAudioChangesLocked() const;
-    bool isGlobalParam(atc1::ParamId id) const;
+    void publishAudioUserBank(const std::vector<atc1::Patch>& loaded);
+    void applyDecodedAudioPatch(atc1::Patch& decoded, int bankHint, int slotHint, bool isSysex);
 
     juce::AudioProcessorValueTreeState apvts_;
     MidiCcMapping midiCc_;
@@ -208,6 +222,7 @@ private:
     int bankSelectLsb_ = 0;
     int pendingBankSelect_ = 0;
     bool sawBankMsbSincePc_ = false;
+    bool bankSelectArmed_ = false;
     int modWheelMsb_ = 0;
     int modWheelLsb_ = 0;
 
@@ -222,6 +237,14 @@ private:
     bool pendingResetEnvs_ = false;
     uint64_t pendingPatchEpoch_ = 0;
     std::atomic<bool> hasPendingPatch_{ false };
+
+    // Trivially copyable User Bank mirror for zero-allocation audio-thread Program Change.
+    std::array<AudioPatchSlot, atc1::kBankPatchCount> audioUserBank_{};
+    int audioUserBankCount_ = 0;
+    juce::SpinLock pendingUserBankLock_;
+    std::array<AudioPatchSlot, atc1::kBankPatchCount> pendingUserBank_{};
+    int pendingUserBankCount_ = 0;
+    std::atomic<bool> hasPendingUserBank_{ false };
 
     // Non-blocking SpinLock handoff for authentic MIDI SysEx bank dump transmission.
     juce::SpinLock txSysexLock_;
@@ -254,19 +277,22 @@ private:
     mutable juce::CriticalSection bankMutex_;
     std::vector<atc1::Patch> userBank_;
     atc1::Patch currentPatch_{};
+    std::array<int, atc1::kParamCount> editBaseParams_{};
     juce::String currentPatchName_{ "Init Patch" };
     juce::File testStorageFolder_;
 
     // UI front-panel state (message thread).
     std::atomic<int> activeBank_{ 0 };
     std::atomic<int> activeSlot_{ 0 };
-    std::atomic<int> selectedPad_{ atc1::PadVcfFreq };
+    std::atomic<int> selectedPad_{ atc1::PadExitBank };
     std::atomic<int> selectedSubPress_{ 0 };
     std::atomic<int> activeEditParam_{ static_cast<int>(atc1::ParamId::VcfCutoff) };
     std::atomic<bool> holdExitBank_{ false };
+    std::atomic<bool> holdSave_{ false };
     std::atomic<bool> saveArmed_{ false };
     std::atomic<bool> compareActive_{ false };
-    atc1::Patch compareBackup_{};
+    std::atomic<bool> localControl_{ true };
+    std::array<int, atc1::kParamCount> compareBackup_{};
     std::atomic<bool> editorExpanded_{ true };
     std::atomic<double> uiScale_{ 1.0 };
     std::atomic<uint32_t> stateRevision_{ 0 };
@@ -281,6 +307,9 @@ private:
     std::atomic<float> peakR_{ 0.0f };
     std::atomic<int> midiLedCountdown_{ 0 };
     std::array<std::atomic<float>, kScopePoints> scopeAtomic_{};
+
+    bool isGlobalParam(atc1::ParamId id) const;
+    void writeParamsToApvts(const std::array<int, atc1::kParamCount>& values);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenAMAtc1Processor)
 };

@@ -88,7 +88,7 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < kBankPatchCount; ++i) {
             arr[i] = decoded[i];
             // Single-patch round-trip check using verified official 00 00 00 01 header.
-            const auto single = encodeSingleSysex(arr[i], b - 1, int(i));
+            const auto single = encodeSingleSysex(arr[i]);
             check(single.size() == kSingleDumpBytes, "Single patch SysEx is 74 bytes");
             check(single[5] == 0x00u && single[6] == 0x00u && single[7] == 0x00u && single[8] == 0x01u,
                   "encodeSingleSysex emits official Studio Electronics 00 00 00 01 header");
@@ -161,7 +161,7 @@ int main(int argc, char** argv) {
         check(parseSysexStream(kOfficialSingle, sizeof(kOfficialSingle), bnbDec) && bnbDec.size() == 1,
               "Official Studio Electronics ATCX_BassAndBooty11 single-patch SysEx parses cleanly");
         if (bnbDec.size() == 1) {
-            const auto reenc = encodeSingleSysex(bnbDec[0], 0, 0);
+            const auto reenc = encodeSingleSysex(bnbDec[0]);
             check(reenc.size() == sizeof(kOfficialSingle)
                   && std::memcmp(reenc.data(), kOfficialSingle, sizeof(kOfficialSingle)) == 0,
                   "Official Studio Electronics single-patch SysEx re-encodes byte-for-byte identically");
@@ -185,6 +185,58 @@ int main(int argc, char** argv) {
         check(dec.raw[41] == 1u, "Setting NotePriority=LOW encodes raw byte 41 = 1");
         dec.set(ParamId::NotePriority, 1);
         check(dec.raw[41] == 0u, "Setting NotePriority=LAST encodes raw byte 41 = 0");
+
+        // byte[44]: Legato Glide bit 1 != clock sync, 1/16 != 16T, legacy cluster untouched, P453 b44=17 -> Free.
+        Patch lg = makeInitPatch(0);
+        lg.raw[44] = 0x03u; // GlideOn + LegatoGlide
+        Patch lgDec;
+        check(decodePatchRaw(lg.raw.data(), kRawPatchBytes, lgDec, 0, 0), "Decode LegatoGlide patch");
+        check(lgDec.get(ParamId::GlideOn) == 1 && lgDec.get(ParamId::Lfo2ClockSync) == 0,
+              "byte[44] bit 1 (LegatoGlide) does not decode as LFO 2 clock sync");
+        lgDec.set(ParamId::Lfo2ClockSync, 7);
+        const uint8_t b44_16 = lgDec.raw[44];
+        lgDec.set(ParamId::Lfo2ClockSync, 8);
+        const uint8_t b44_16t = lgDec.raw[44];
+        check((b44_16 & 0x03u) == 0x03u && (b44_16t & 0x03u) == 0x03u && b44_16 != b44_16t,
+              "Lfo2ClockSync preserves GlideOn/LegatoGlide bits and keeps 1/16 distinct from 16T");
+        Patch p453 = makeInitPatch(0);
+        p453.raw[44] = 17u;
+        Patch p453Dec;
+        check(decodePatchRaw(p453.raw.data(), kRawPatchBytes, p453Dec, 0, 0)
+              && p453Dec.get(ParamId::Lfo2ClockSync) == 0 && p453Dec.raw[44] == 17u,
+              "ATC-X P453 byte[44]=17 decodes as Free and preserves raw byte");
+        Patch leg = makeInitPatch(1);
+        leg.raw[44] = 35u;
+        leg.raw[59] = 111u; leg.raw[60] = 0u; leg.raw[61] = 25u; leg.raw[62] = 0u;
+        Patch legDec;
+        check(decodePatchRaw(leg.raw.data(), kRawPatchBytes, legDec, 1, 0)
+              && legDec.get(ParamId::Lfo2ClockSync) == 0 && legDec.raw[44] == 35u,
+              "Legacy EEPROM cluster decodes Lfo2ClockSync as Free without mutating byte[44]");
+        leg.raw[61] = 0u; // P254 cluster [111, 0, 0, 0]
+        check(decodePatchRaw(leg.raw.data(), kRawPatchBytes, legDec, 1, 0)
+              && legDec.get(ParamId::Lfo2ClockSync) == 0,
+              "P254 legacy EEPROM cluster [111, 0, 0, 0] decodes Lfo2ClockSync as Free");
+
+        // raw[56] == 1 preserved on non-SEM patches when SemFilterMode is written.
+        Patch nonSem = makeInitPatch(3); // 2600
+        nonSem.raw[56] = 1u;
+        Patch nonSemDec;
+        check(decodePatchRaw(nonSem.raw.data(), kRawPatchBytes, nonSemDec, 3, 0), "Decode non-SEM raw[56]=1");
+        nonSemDec.set(ParamId::SemFilterMode, 0);
+        check(nonSemDec.raw[56] == 1u, "Writing SemFilterMode=0 on non-SEM patch preserves raw[56]=1");
+
+        // Lfo1Wave / Lfo2Wave symmetry (out-of-range -> 0; encode preserves upper 5 bits).
+        Patch lw = makeInitPatch(0);
+        lw.raw[4] = 0x39u;
+        lw.raw[8] = 0x39u;
+        Patch lwDec;
+        check(decodePatchRaw(lw.raw.data(), kRawPatchBytes, lwDec, 0, 0)
+              && lwDec.get(ParamId::Lfo1Wave) == 0 && lwDec.get(ParamId::Lfo2Wave) == 0,
+              "Lfo1Wave and Lfo2Wave decode out-of-range values symmetrically to 0");
+        lwDec.set(ParamId::Lfo1Wave, 2);
+        lwDec.set(ParamId::Lfo2Wave, 3);
+        check(lwDec.raw[4] == 0x3Au && lwDec.raw[8] == 0x3Bu,
+              "Lfo1Wave and Lfo2Wave both preserve upper 5 raw bits on encode");
     }
 
     // 3. Single-parameter edit mutates ONLY its own byte/bit and preserves unknown/reserved bytes verbatim.
@@ -272,6 +324,55 @@ int main(int argc, char** argv) {
         check(parseSysexStream(alt73.data(), alt73.size(), dec73) && dec73.size() == 1
               && dec73[0].raw == bank1Patch7.raw,
               "Compact 73-byte single-patch SysEx variant parses losslessly");
+        // Majority-vote bankHint when patch 0 has non-matching b[55], and SMF track name / track isolation / running status.
+        {
+            std::array<Patch, kBankPatchCount> mixed{};
+            for (auto& mp : mixed) mp = makeInitPatch(2); // 303
+            mixed[0].raw[55] = 0u;
+            const auto mixedSyx = encodeBankSysex(mixed);
+            std::vector<Patch> mixedDec;
+            check(parseSysexStream(mixedSyx.data(), mixedSyx.size(), mixedDec)
+                  && mixedDec.size() == kBankPatchCount && mixedDec[1].sourceBank == 2,
+                  "parseSysexStream infers bankHint by majority vote instead of patch 0 alone");
+
+            // SMF with 2 tracks: track 1 sets CC 32 = 3; track 2 has 0xFF 03 name + single patch (must not inherit bank 3 or overwrite name).
+            const auto single = encodeSingleSysex(bank1Patch7);
+            auto makeTrack = [](const std::vector<uint8_t>& body) {
+                std::vector<uint8_t> t = {
+                    'M', 'T', 'r', 'k',
+                    static_cast<uint8_t>((body.size() >> 24) & 0xFFu),
+                    static_cast<uint8_t>((body.size() >> 16) & 0xFFu),
+                    static_cast<uint8_t>((body.size() >> 8) & 0xFFu),
+                    static_cast<uint8_t>(body.size() & 0xFFu)
+                };
+                t.insert(t.end(), body.begin(), body.end());
+                return t;
+            };
+            std::vector<uint8_t> t1 = { 0x00, 0xB0, 0x20, 0x03, 0x00, 0xFF, 0x2F, 0x00 };
+            std::vector<uint8_t> t2 = { 0x00, 0xFF, 0x03, 0x07, 'M', 'y', ' ', 'B', 'a', 's', 's',
+                                        0x00, 0xF0, static_cast<uint8_t>(single.size() - 1) };
+            t2.insert(t2.end(), single.begin() + 1, single.end());
+            t2.insert(t2.end(), { 0x00, 0xFF, 0x2F, 0x00 });
+            std::vector<uint8_t> smf2t = { 'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 1, 0, 2, 0x01, 0xE0 };
+            const auto tr1 = makeTrack(t1);
+            const auto tr2 = makeTrack(t2);
+            smf2t.insert(smf2t.end(), tr1.begin(), tr1.end());
+            smf2t.insert(smf2t.end(), tr2.begin(), tr2.end());
+            std::vector<Patch> namedDec;
+            check(loadSyxOrMidBuffer(smf2t.data(), smf2t.size(), namedDec) && namedDec.size() == 1
+                  && namedDec[0].name == "My Bass" && namedDec[0].sourceBank == 0,
+                  "SMF loader captures 0xFF 03 track name and resets pendingBank across tracks");
+
+            // SMF 1.0: running status cleared after 0xFF meta event (stray data byte must fail parse).
+            std::vector<uint8_t> badRun = { 0x00, 0xB0, 0x07, 0x64, 0x00, 0xFF, 0x01, 0x00, 0x00, 0x07, 0x50,
+                                            0x00, 0xFF, 0x2F, 0x00 };
+            std::vector<uint8_t> smfBadRun = { 'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0 };
+            const auto trBad = makeTrack(badRun);
+            smfBadRun.insert(smfBadRun.end(), trBad.begin(), trBad.end());
+            std::vector<Patch> brOut;
+            check(!loadSyxOrMidBuffer(smfBadRun.data(), smfBadRun.size(), brOut),
+                  "SMF loader clears running status on 0xFF meta events");
+        }
     }
 
     // 5. Malformed, truncated, wrong manufacturer ID, and high-bit-corrupted payloads are rejected.
@@ -280,11 +381,11 @@ int main(int argc, char** argv) {
         const uint8_t trunc[] = { 0xF0, 0x00, 0x00, 0x4D, 0x02, 0x01, 0x00, 0x00, 0x00, 0xF7 };
         check(!parseSysexStream(trunc, sizeof(trunc), bad), "Rejects truncated SysEx");
 
-        auto wrongMfg = encodeSingleSysex(bank1Patch7, 0, 0);
+        auto wrongMfg = encodeSingleSysex(bank1Patch7);
         wrongMfg[3] = 0x0Eu; // Alesis/wrong ID
         check(!parseSysexStream(wrongMfg.data(), wrongMfg.size(), bad), "Rejects non-00-00-4D manufacturer ID");
 
-        auto badDataBit = encodeSingleSysex(bank1Patch7, 0, 0);
+        auto badDataBit = encodeSingleSysex(bank1Patch7);
         badDataBit[20] = 0x85u; // Illegal >0x7F data byte
         check(!parseSysexStream(badDataBit.data(), badDataBit.size(), bad), "Rejects >0x7F data byte");
 

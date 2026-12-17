@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+Hardware fidelity, DSP, SysEx/MIDI, real-time safety, and UI fixes following the 2026-12-17 emulation audit:
+
+- **Filters & DSP:** Fixed `SEM` ZDF equation (missing `+ g`) and moved OTA saturation from the integrator state to the output; replaced buffered `303` and `2600` ladders with a true unbuffered TB-303 diode ladder (`G0=2, k_osc=17.0`, `92/15.5 Hz` feedback HPF) and a cascaded 4-pole differential OTA integrator (`4072`/`4075`); switched to 4-slot `4 ms` cartridge crossfading (clickless `A->B->C`), 4× oversampling `<= 80 kHz` (2× above) with reported latency, `NaN`/`Inf` sanitization on `extIn`/math helpers, falling sawtooth polarity with raw linear VCO summing and `10–90%` PW, 2-pole `16.5 kHz` noise band-limiting, `LM13600N` OTA VCA shaping + shared 2nd-order `4.7 Hz` output AC-coupling HPF, and `OSC 2 Free Run` at `MIDI 14.1` (`~18.43 Hz`).
+- **Modulation, Glide & Curves:** Recalibrated `ExpAdsr`, `Atc1Lfo`, and constant-rate `GlideTime` (plus `5.7 ms` baseline lag when `GlideOn=1`) against measured ATC-1 demo points (shaping unmeasured ranges via `OpenAM-01` curves); flipped inverted `ENV 1/3` to unsigned `+(1 - env)`; added `0xF8` MIDI clock + PPQ sync on LFO 2, `b3/b7` bit 5 phase invert, `b44` bit 1 Legato Glide, `OctaveTranspose` in `VcfKeytrack`, `8`-note hardware stack with smart eviction, and `LOW/HIGH + MultiTrig` retrigger guard.
+- **SysEx, MIDI & RT-Safety:** Made `parameterChanged` strictly lock-free; swapped `isGlobalParam` (`OctaveTranspose` per-patch, `PatchVolume` global); preserved all 512 factory patches bit-for-bit across load/flush/export (`P504/505`, `raw[56]` on non-SEM patches); separated `byte[44]` Legato Glide / legacy EEPROM clusters / clock-sync masks; fixed SMF `0xFF 03` track names, running-status clear, and majority-vote bank hints; added `CC 74` (`X-Mod Amount`, 35 native CCs), `CC 1` LSB clear, remapped-CC precedence (zero double-routing), MIDI 1.0 RP-015 `CC 121`, `CC 120/122/123`, strict `CC 0 = 0` Bank Select, poly aftertouch, User Bank Program Change, live 8,202-byte bank SysEx auditioning, and UI CC TX.
+- **UI & Packaging:** Removed `3.6%` 2U horizontal stretch; fixed 7-segment glyphs (`+`/`W`), blinking `SAVE` patch number, dual edit dots, sticky pad-select banners, plain encoder cap, clickable Selector medallion, centered top `A/B/C/D` labels, `Compare` toggle, `Hold SAVE + EXIT/BANK` bank dump, `PadInvert`/`PadGlide`/`PadOsc*Pul` cycles, legato glissando ordering, live assigned-CC inspection strip, remaining trademark-free string leaks (`24dB OTA`), and enabled `MICROPHONE_PERMISSION_ENABLED TRUE` for macOS Standalone `EXT IN`.
+
 ## 0.1.0 - 2026-12-16
 
 Initial release of **OpenAM-ATC1**:

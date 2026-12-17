@@ -52,7 +52,7 @@ void applyParamToRaw(Patch& patch, ParamId id, int val);
 
 // Encodes `patch.raw` verbatim into the official 74-byte Studio Electronics single-patch dump
 // (F0 00 00 4D 02 00 00 00 01 <64 bytes> F7, verified against ATCX_BassAndBooty11.mid).
-std::vector<uint8_t> encodeSingleSysex(const Patch& patch, int bankIdx, int slotIdx);
+std::vector<uint8_t> encodeSingleSysex(const Patch& patch);
 
 // Encodes 128 patches verbatim into an authentic 8,202-byte ATC-1 bank SysEx dump.
 std::vector<uint8_t> encodeBankSysex(const std::array<Patch, kBankPatchCount>& bank);
