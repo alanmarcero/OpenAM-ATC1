@@ -572,7 +572,7 @@ double Atc1Engine::processOneSample(double extSample) {
     const double osc1Out = generateVcoWave(osc1Phase_, osc1Inc, osc1Pw, o1Tri, o1Saw, o1Pul);
     const double nextOsc1 = osc1Phase_ + osc1Inc;
     const bool osc1Wrapped = (nextOsc1 >= 1.0);
-    const double wrapFrac1 = osc1Wrapped ? (nextOsc1 - std::floor(nextOsc1)) : nextOsc1;
+    const double wrapFrac1 = osc1Wrapped ? (nextOsc1 - double(int(nextOsc1))) : nextOsc1;
     const bool willSync = osc2Sync && osc1Wrapped;
     const double dSync = (willSync && osc1Inc > 1e-9) ? std::clamp(wrapFrac1 / osc1Inc, 0.0, 1.0) : 0.0;
     const double alphaSync = 1.0 - dSync;
@@ -587,7 +587,7 @@ double Atc1Engine::processOneSample(double extSample) {
         // Subsample phase reset + 2-point PolyBLEP (plus post-BLEPs for slave edges crossed before reset).
         double ph2Before = old2 + osc2Inc * alphaSync;
         const double endPh2 = ph2Before;
-        ph2Before -= std::floor(ph2Before);
+        ph2Before -= double(int(ph2Before));
         const double jump = generateVcoWaveNaive(0.0, osc2Pw, o2Tri, o2Saw, o2Pul)
                           - generateVcoWaveNaive(ph2Before, osc2Pw, o2Tri, o2Saw, o2Pul);
         osc2Out += 0.5 * jump * dSync * dSync;
@@ -610,11 +610,12 @@ double Atc1Engine::processOneSample(double extSample) {
         }
         osc2SyncBlep_ = postCorr;
         osc2SyncSkip_ = true;
-        osc2Phase_ = std::fmod(dSync * osc2Inc, 1.0);
+        const double next2 = dSync * osc2Inc;
+        osc2Phase_ = (next2 >= 1.0) ? (next2 - double(int(next2))) : next2;
     } else {
         osc2Phase_ += osc2Inc;
         if (osc2Phase_ >= 1.0) {
-            osc2Phase_ -= std::floor(osc2Phase_);
+            osc2Phase_ -= double(int(osc2Phase_));
         }
     }
 
@@ -632,7 +633,7 @@ double Atc1Engine::processOneSample(double extSample) {
 
     const double mixRaw = (osc1Out * g1 + osc2Out * g2 + whiteNoise * gN * 0.65) * 0.42 + extSample * gExt * 1.35;
     // estimate: warm asymmetric discrete mixer saturation past Mix > 100.
-    const double mixSat = std::tanh(mixRaw * 1.05 + 0.02) - 0.0199973;
+    const double mixSat = fastTanh(mixRaw * 1.05 + 0.02) - 0.0199973;
 
     // 9. Switchable 4-Cartridge VCF + Keytrack + ENV 1 + Bend VCF + X-Mod VCF + 303 Accent Macro.
     const int activeCart = params_[static_cast<size_t>(ParamId::CartridgeType)];
@@ -671,7 +672,7 @@ double Atc1Engine::processOneSample(double extSample) {
     const double accentVcaBoost = 1.0 + accent01 * 0.45 * e2Raw;
     // estimate: subtle transistor-array VCA punch shaping + strict <= 0.0 dBFS safety ceiling.
     const double vcaOut = filtered * vcaGate * patchVol * vcaLfo * accentVcaBoost * 0.78;
-    return 0.94 * std::tanh(vcaOut / 0.94);
+    return (vcaOut == 0.0) ? 0.0 : (0.94 * fastTanh(vcaOut * (1.0 / 0.94)));
 }
 
 void Atc1Engine::processBlock(float* outL, float* outR, const float* extIn, int numSamples, float masterGain) {

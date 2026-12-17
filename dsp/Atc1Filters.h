@@ -5,12 +5,50 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 namespace atc1 {
 
 inline constexpr double kPi = 3.14159265358979323846;
 
 inline double flushDenorm(double x) noexcept { return std::abs(x) < 1e-30 ? 0.0 : x; }
+
+// High-accuracy exp2 / tanh / tan without CRT calls (tanh maxErr < 5e-9, tan maxErr < 1e-10 on [0, 1.35]).
+inline double fastExp2(double x) noexcept {
+    constexpr double kLn2 = 0.69314718055994530942;
+    x = std::clamp(x, -100.0, 100.0);
+    const double t = static_cast<double>(static_cast<int64_t>(x + 0.5));
+    const double nD = (t > x + 0.5) ? (t - 1.0) : t;
+    const double u = (x - nD) * kLn2;
+    const double poly = 1.0 + u * (1.0 + u * (0.5 + u * (1.0 / 6.0 + u * (1.0 / 24.0
+        + u * (1.0 / 120.0 + u * (1.0 / 720.0 + u * (1.0 / 5040.0 + u * (1.0 / 40320.0))))))));
+    const uint64_t bits = static_cast<uint64_t>(static_cast<int64_t>(nD) + 1023LL) << 52;
+    double scale = 1.0;
+    std::memcpy(&scale, &bits, sizeof(scale));
+    return poly * scale;
+}
+
+inline double fastTanh(double x) noexcept {
+    const double a = std::abs(x);
+    if (a <= 1.8) {
+        const double x2 = x * x;
+        return x * (135135.0 + x2 * (17325.0 + x2 * (378.0 + x2)))
+                 / (135135.0 + x2 * (62370.0 + x2 * (3150.0 + 28.0 * x2)));
+    }
+    if (a >= 19.0) return x > 0.0 ? 1.0 : -1.0;
+    const double e = fastExp2(-2.88539008177792681472 * a);
+    const double r = (1.0 - e) / (1.0 + e);
+    return x > 0.0 ? r : -r;
+}
+
+inline double fastTan(double w) noexcept {
+    if (w < 0.0 || w > 1.35) return std::tan(w);
+    const double h = 0.5 * w;
+    const double h2 = h * h;
+    const double t = h * (135135.0 + h2 * (-17325.0 + h2 * (378.0 - h2)))
+                       / (135135.0 + h2 * (-62370.0 + h2 * (3150.0 - 28.0 * h2)));
+    return (2.0 * t) / (1.0 - t * t);
+}
 
 // Polyphase IIR half-band 2x resampler (de Soras elliptic design: -91 dB stopband, flat to 0.44 * fs).
 struct HalfBand2x {
@@ -82,7 +120,7 @@ struct Oversampler {
 inline double cutoffParamToHz(double cutoff0to127) {
     const double c = std::clamp(cutoff0to127, -24.0, 148.0);
     // ~10.66 octaves across 0..127 (16.35 Hz at 0, ~26.5 kHz at 127).
-    const double hz = 16.3516 * std::exp2((c / 127.0) * 10.66);
+    const double hz = 16.3516 * fastExp2(c * (10.66 / 127.0));
     return std::clamp(hz, 14.0, 28000.0);
 }
 
@@ -97,6 +135,7 @@ public:
         sampleRate_ = std::max(8000.0, sr);
         os_ = (sampleRate_ <= 50000.0) ? 4 : 2;
         invOs_ = 1.0 / double(os_);
+        cachedFc_ = -1.0;
         reset();
     }
 
@@ -122,9 +161,13 @@ public:
             cachedK_ = resToK(res0to127);
         }
         const double k = cachedK_;
-        const double osSr = sampleRate_ * double(os_);
-        const double fc = std::min(cutoffHz, osSr * 0.42);
-        const double g = std::tan(kPi * fc / osSr);
+        if (cutoffHz != cachedFc_) {
+            cachedFc_ = cutoffHz;
+            const double osSr = sampleRate_ * double(os_);
+            const double fc = std::clamp(cutoffHz, 1.0, osSr * 0.42);
+            cachedG_ = fastTan(kPi * fc / osSr);
+        }
+        const double g = cachedG_;
         const double out = resampler_.run(os_, input, [&](double xs) noexcept {
             rng_ = rng_ * 1664525u + 1013904223u;
             const double thermal = (double(int32_t(rng_)) * (1.0 / 2147483648.0)) * 2.5e-6;
@@ -144,12 +187,12 @@ private:
     static constexpr double kInvHeadroom = 1.0 / kStageHeadroom;
 
     static inline void satInBoth(double x, double& v, double& dv) noexcept {
-        const double t = std::tanh(x + kBias);
+        const double t = fastTanh(x + kBias);
         v = t - kBiasTanh;
         dv = 1.0 - t * t;
     }
     static inline void satStBoth(double x, double& v, double& dv) noexcept {
-        const double t = std::tanh(x * kInvHeadroom);
+        const double t = fastTanh(x * kInvHeadroom);
         v = kStageHeadroom * t;
         dv = 1.0 - t * t;
     }
@@ -185,15 +228,21 @@ private:
             const double b3 = g * dt2;
             const double c0 = g * k * dsu;
 
-            const double g1 = b1 / a0;
-            const double g2 = b2 / a1;
-            const double g3 = b3 / a2;
+            const double a01 = a0 * a1;
+            const double invA012 = 1.0 / (a01 * a2);
+            const double invA2 = a01 * invA012;
+            const double invA01 = a2 * invA012;
+            const double invA0 = a1 * invA01;
+            const double invA1 = a0 * invA01;
+            const double g1 = b1 * invA0;
+            const double g2 = b2 * invA1;
+            const double g3 = b3 * invA2;
 
             const double rhs3 = -f3 + g3 * (-f2 + g2 * (-f1 + g1 * (-f0)));
             const double d3 = rhs3 / (a3 + c0 * g1 * g2 * g3);
-            const double d0 = (-f0 - c0 * d3) / a0;
-            const double d1 = (-f1 + b1 * d0) / a1;
-            const double d2 = (-f2 + b2 * d1) / a2;
+            const double d0 = (-f0 - c0 * d3) * invA0;
+            const double d1 = (-f1 + b1 * d0) * invA1;
+            const double d2 = (-f2 + b2 * d1) * invA2;
 
             y0 += d0; y1 += d1; y2 += d2; y3 += d3;
             if (std::abs(d0) + std::abs(d1) + std::abs(d2) + std::abs(d3) < 1e-8) {
@@ -221,6 +270,8 @@ private:
     double invOs_ = 0.25;
     double cachedRes_ = -1.0;
     double cachedK_ = 0.0;
+    double cachedFc_ = -1.0;
+    double cachedG_ = 0.0;
     double s_[4]{};
     double y_[4]{};
     Oversampler resampler_;
@@ -242,6 +293,7 @@ public:
         sampleRate_ = std::max(8000.0, sr);
         os_ = (sampleRate_ <= 50000.0) ? 4 : 2;
         invOs_ = 1.0 / double(os_);
+        cachedFc_ = -1.0;
         reset();
     }
 
@@ -258,9 +310,13 @@ public:
             cachedDamp_ = 2.0 - 1.855 * std::pow(r, 0.78);
         }
         const double damp = cachedDamp_;
-        const double osSr = sampleRate_ * double(os_);
-        const double fc = std::min(cutoffHz, osSr * 0.42);
-        const double g = std::tan(kPi * fc / osSr);
+        if (cutoffHz != cachedFc_) {
+            cachedFc_ = cutoffHz;
+            const double osSr = sampleRate_ * double(os_);
+            const double fc = std::clamp(cutoffHz, 1.0, osSr * 0.42);
+            cachedG_ = fastTan(kPi * fc / osSr);
+        }
+        const double g = cachedG_;
         const double out = resampler_.run(os_, input, [&](double xs) noexcept { return step(xs, g, damp, mode); });
         ic1_ = flushDenorm(ic1_);
         ic2_ = flushDenorm(ic2_);
@@ -269,9 +325,9 @@ public:
     }
 
 private:
-    static double otaSat(double x) {
+    static inline double otaSat(double x) noexcept {
         // estimate: soft CA3080 differential OTA saturation giving silky SEM midrange.
-        return 1.65 * std::tanh(x * (1.0 / 1.65));
+        return 1.65 * fastTanh(x * (1.0 / 1.65));
     }
 
     double step(double in, double g, double damp, int mode) {
@@ -299,6 +355,8 @@ private:
     double invOs_ = 0.25;
     double cachedRes_ = -1.0;
     double cachedDamp_ = 2.0;
+    double cachedFc_ = -1.0;
+    double cachedG_ = 0.0;
     double ic1_ = 0.0;
     double ic2_ = 0.0;
     Oversampler resampler_;
@@ -321,6 +379,7 @@ public:
         invOs_ = 1.0 / double(os_);
         // Documented (Roland TB-303 schematic / Tim Stinchcombe): ~8 Hz coupling-network HP corner.
         hpCoeff_ = std::exp(-2.0 * kPi * 8.0 / sampleRate_);
+        cachedFc_ = -1.0;
         reset();
     }
 
@@ -361,8 +420,12 @@ public:
         // self-oscillation so pitch-tracking self-oscillation tracks cutoff while squelch stays iconic.
         const double resNorm = std::clamp(res0to127 / 127.0, 0.0, 1.0);
         const double pitchComp = 1.0 - 0.1377 * std::clamp((resNorm - 0.75) / 0.25, 0.0, 1.0);
-        const double fc = std::min(cutoffHz * pitchComp, osSr * 0.36);
-        const double g = std::tan(kPi * fc / osSr);
+        const double fc = std::clamp(cutoffHz * pitchComp, 1.0, osSr * 0.36);
+        if (fc != cachedFc_) {
+            cachedFc_ = fc;
+            cachedG_ = fastTan(kPi * fc / osSr);
+        }
+        const double g = cachedG_;
         // Documented (Roland TB-303 schematic): C18 = 0.018 uF vs C19/C24/C26 = 0.033 uF -> ratio 11/6.
         const double g0 = std::min(g * (11.0 / 6.0), 12.0);
         const double drive = 1.08 + 0.52 * std::clamp(accent01, 0.0, 1.0);
@@ -386,12 +449,12 @@ private:
     static constexpr double kInvHr = 1.0 / kStageHr;
 
     static inline void satDiodeInBoth(double x, double& v, double& dv) noexcept {
-        const double t = std::tanh(x + kBias);
+        const double t = fastTanh(x + kBias);
         v = t - kBiasTanh;
         dv = 1.0 - t * t;
     }
     static inline void satDiodeStBoth(double x, double& v, double& dv) noexcept {
-        const double t = std::tanh(x * kInvHr);
+        const double t = fastTanh(x * kInvHr);
         v = kStageHr * t;
         dv = 1.0 - t * t;
     }
@@ -423,15 +486,21 @@ private:
             const double b3 = g * dt2;
             const double c0 = g0 * k * dsu;
 
-            const double g1 = b1 / a0;
-            const double g2 = b2 / a1;
-            const double g3 = b3 / a2;
+            const double a01 = a0 * a1;
+            const double invA012 = 1.0 / (a01 * a2);
+            const double invA2 = a01 * invA012;
+            const double invA01 = a2 * invA012;
+            const double invA0 = a1 * invA01;
+            const double invA1 = a0 * invA01;
+            const double g1 = b1 * invA0;
+            const double g2 = b2 * invA1;
+            const double g3 = b3 * invA2;
 
             const double rhs3 = -f3 + g3 * (-f2 + g2 * (-f1 + g1 * (-f0)));
             const double d3 = rhs3 / (a3 + c0 * g1 * g2 * g3);
-            const double d0 = (-f0 - c0 * d3) / a0;
-            const double d1 = (-f1 + b1 * d0) / a1;
-            const double d2 = (-f2 + b2 * d1) / a2;
+            const double d0 = (-f0 - c0 * d3) * invA0;
+            const double d1 = (-f1 + b1 * d0) * invA1;
+            const double d2 = (-f2 + b2 * d1) * invA2;
 
             y0 += d0; y1 += d1; y2 += d2; y3 += d3;
             if (std::abs(d0) + std::abs(d1) + std::abs(d2) + std::abs(d3) < 1e-8) {
@@ -460,6 +529,8 @@ private:
     double cachedRes_ = -1.0;
     double cachedAcc_ = -1.0;
     double cachedK_ = 0.0;
+    double cachedFc_ = -1.0;
+    double cachedG_ = 0.0;
     double hpCoeff_ = 0.997;
     double hpInPrev_ = 0.0;
     double hpOutPrev_ = 0.0;
@@ -485,6 +556,7 @@ public:
         invOs_ = 1.0 / double(os_);
         // estimate: subtle 1.8 kHz presence tilt matching ARP 2600 nasal focus vs MINI.
         tiltAlpha_ = std::exp(-2.0 * kPi * 1800.0 / sampleRate_);
+        cachedFc_ = -1.0;
         reset();
     }
 
@@ -514,9 +586,13 @@ public:
             cachedK_ = resToK(res0to127);
         }
         const double k = cachedK_;
-        const double osSr = sampleRate_ * double(os_);
-        const double fc = std::min(cutoffHz, osSr * 0.44);
-        const double g = std::tan(kPi * fc / osSr);
+        if (cutoffHz != cachedFc_) {
+            cachedFc_ = cutoffHz;
+            const double osSr = sampleRate_ * double(os_);
+            const double fc = std::clamp(cutoffHz, 1.0, osSr * 0.44);
+            cachedG_ = fastTan(kPi * fc / osSr);
+        }
+        const double g = cachedG_;
 
         // Partial passband compensation keeps ARP 2600 punchy under resonance (unlike MINI bass drop).
         const double comp = 1.0 + 0.36 * (std::min(k, 4.0) * 0.25);
@@ -540,12 +616,12 @@ private:
     static constexpr double kInvHr = 1.0 / kStageHr;
 
     static inline void satOtaBoth(double x, double& v, double& dv) noexcept {
-        const double t = std::tanh(x * kFeedbackDrive);
+        const double t = fastTanh(x * kFeedbackDrive);
         v = kInvFbDrive * t;
         dv = 1.0 - t * t;
     }
     static inline void satStBoth(double x, double& v, double& dv) noexcept {
-        const double t = std::tanh(x * kInvHr);
+        const double t = fastTanh(x * kInvHr);
         v = kStageHr * t;
         dv = 1.0 - t * t;
     }
@@ -577,15 +653,21 @@ private:
             const double b3 = g * dt2;
             const double c0 = g * k * dsu;
 
-            const double g1 = b1 / a0;
-            const double g2 = b2 / a1;
-            const double g3 = b3 / a2;
+            const double a01 = a0 * a1;
+            const double invA012 = 1.0 / (a01 * a2);
+            const double invA2 = a01 * invA012;
+            const double invA01 = a2 * invA012;
+            const double invA0 = a1 * invA01;
+            const double invA1 = a0 * invA01;
+            const double g1 = b1 * invA0;
+            const double g2 = b2 * invA1;
+            const double g3 = b3 * invA2;
 
             const double rhs3 = -f3 + g3 * (-f2 + g2 * (-f1 + g1 * (-f0)));
             const double d3 = rhs3 / (a3 + c0 * g1 * g2 * g3);
-            const double d0 = (-f0 - c0 * d3) / a0;
-            const double d1 = (-f1 + b1 * d0) / a1;
-            const double d2 = (-f2 + b2 * d1) / a2;
+            const double d0 = (-f0 - c0 * d3) * invA0;
+            const double d1 = (-f1 + b1 * d0) * invA1;
+            const double d2 = (-f2 + b2 * d1) * invA2;
 
             y0 += d0; y1 += d1; y2 += d2; y3 += d3;
             if (std::abs(d0) + std::abs(d1) + std::abs(d2) + std::abs(d3) < 1e-8) {
@@ -613,6 +695,8 @@ private:
     double invOs_ = 0.25;
     double cachedRes_ = -1.0;
     double cachedK_ = 0.0;
+    double cachedFc_ = -1.0;
+    double cachedG_ = 0.0;
     double tiltAlpha_ = 0.8;
     double tiltLp_ = 0.0;
     double s_[4]{};
