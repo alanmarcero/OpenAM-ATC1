@@ -635,9 +635,9 @@ public:
 
 private:
     // estimate: symmetric, firmer OTA/diode feedback and differential stage clipping.
-    static constexpr double kFeedbackDrive = 1.18;
+    static constexpr double kFeedbackDrive = 2.8;
     static constexpr double kInvFbDrive = 1.0 / kFeedbackDrive;
-    static constexpr double kDiffHr = 1.85;
+    static constexpr double kDiffHr = 3.6;
     static constexpr double kInvDiffHr = 1.0 / kDiffHr;
 
     static inline void satFbBoth(double x, double& v, double& dv) noexcept {

@@ -85,11 +85,10 @@ int main(int argc, char** argv) {
     {
         Atc1Engine eng;
         std::vector<float> bufL(1024), bufR(1024);
-        // Full 512 patches x all 4 cartridges at 48 kHz + representative subset at 44.1 and 96 kHz.
+        // Full 512 patches x all 4 cartridges across all 3 sample rates (44.1 / 48 / 96 kHz = 6,144 runs).
         for (int srIdx = 0; srIdx < 3; ++srIdx) {
             eng.prepare(kRates[srIdx]);
-            const size_t stride = (srIdx == 1) ? 1 : 8;
-            for (size_t pi = 0; pi < allFactory.size(); pi += stride) {
+            for (size_t pi = 0; pi < allFactory.size(); ++pi) {
                 for (int cart = 0; cart < 4; ++cart) {
                     eng.reset();
                     eng.loadPatch(allFactory[pi], true);
@@ -182,6 +181,10 @@ int main(int argc, char** argv) {
                         kCartridgeShort[size_t(cart)], rms1, f1, f2, ratio);
             check(rms1 > 0.08 && rms2 > 0.08, "MINI/303/2600 self-oscillate strongly above Res 100");
             check(ratio > 1.85 && ratio < 2.15, "Self-oscillation tracks 1-octave pitch change");
+            if (cart == 3) {
+                check(f1 > 420.0 && f1 < 460.0 && rms1 < 0.30,
+                      "2600 self-oscillation tunes near fc with balanced amplitude");
+            }
         }
         double fSem = 0.0;
         const double rmsSem = measureSelfOsc(1, 600.0, 127.0, fSem);
@@ -873,6 +876,92 @@ int main(int argc, char** argv) {
             const double d192 = std::abs(20.0 * std::log10((r192 + 1e-12) / (r48 + 1e-12)));
             std::printf("  NoiseLevel=127 6kHz LP drift: 96k=%.2f dB, 192k=%.2f dB\n", d96, d192);
             check(d96 < 0.6 && d192 < 0.6, "NoiseLevel=127 RMS stays within 0.6 dB across 48/96/192 kHz");
+        }
+
+        // Regression: LegatoGlide (b44 bit 1), LFO phase invert (b3 bit 5), MW-to-pressure doubling, glide defeat, 0xFA start.
+        {
+            Atc1Engine lg;
+            lg.prepare(48000.0);
+            Patch pl = makeInitPatch(0);
+            pl.set(ParamId::Osc1Tri, 1); pl.set(ParamId::Osc1Saw, 0); pl.set(ParamId::Mix2, 0);
+            pl.set(ParamId::VcfCutoff, 127); pl.set(ParamId::GlideOn, 1); pl.set(ParamId::GlideTime, 90);
+            pl.raw[44] |= 0x02u; // LegatoGlide bit 1
+            lg.loadPatch(pl, true);
+            std::vector<float> bl(2048), br(2048);
+            lg.noteOn(36, 100);
+            lg.processBlock(bl.data(), br.data(), nullptr, 1024, 1.0f);
+            lg.noteOff(36);
+            lg.processBlock(bl.data(), br.data(), nullptr, 512, 1.0f);
+            lg.noteOn(60, 100); // Staccato: must snap immediately to ~261.6 Hz
+            lg.processBlock(bl.data(), br.data(), nullptr, 2048, 1.0f);
+            const double fStacc = estimateZeroCrossHz(bl, 48000.0, 256, 2048);
+            lg.noteOn(36, 100); // Legato (60 still held): must glide slowly
+            lg.processBlock(bl.data(), br.data(), nullptr, 2048, 1.0f);
+            const double fLeg = estimateZeroCrossHz(bl, 48000.0, 256, 2048);
+            check(fStacc > 235.0 && fLeg > 180.0, "LegatoGlide snaps on staccato and glides on legato overlap");
+
+            // LFO 1 phase invert (byte[3] bit 5) flips cutoff modulation polarity.
+            auto runLfoInv = [](bool inv) {
+                Atc1Engine eng;
+                eng.prepare(48000.0);
+                Patch pi = makeInitPatch(0);
+                pi.set(ParamId::VcfCutoff, 64); pi.set(ParamId::Env1Amount, 0);
+                pi.set(ParamId::Lfo1Dest, 7); pi.set(ParamId::Lfo1Wave, 1); // Square
+                pi.set(ParamId::Lfo1Rate, 5); pi.set(ParamId::Lfo1Depth, 80);
+                pi.set(ParamId::Lfo1KeySync, 1);
+                if (inv) pi.raw[3] |= 0x20u;
+                eng.loadPatch(pi, true);
+                eng.noteOn(48, 100);
+                std::vector<float> a(256), b(256);
+                eng.processBlock(a.data(), b.data(), nullptr, 256, 1.0f);
+                return eng.lastCutoffHz();
+            };
+            check(runLfoInv(false) > runLfoInv(true) * 2.0, "byte[3] bit 5 inverts LFO 1 phase");
+
+            // MW-to-pressure doubling & selective glide defeat.
+            Atc1Engine os2;
+            os2.prepare(48000.0);
+            Patch po = makeInitPatch(0);
+            po.set(ParamId::VcfCutoff, 40); po.set(ParamId::VcfKeytrack, 127); po.set(ParamId::Env1Amount, 0);
+            po.set(ParamId::ModWheelDest, 0); po.set(ParamId::ModWheelDepth, 0);
+            po.set(ParamId::AftertouchDest, 6); po.set(ParamId::AftertouchDepth, 99);
+            po.set(ParamId::GlideOn, 1); po.set(ParamId::GlideTime, 100);
+            os2.loadPatch(po, true);
+            os2.setPressureEnabled(false);
+            os2.setAftertouch(1.0);
+            os2.setModWheel(0.0);
+            os2.noteOn(48, 100);
+            os2.processBlock(bl.data(), br.data(), nullptr, 2048, 1.0f);
+            const double fcAtIgnored = os2.lastCutoffHz();
+            os2.setModWheel(1.0);
+            os2.processBlock(bl.data(), br.data(), nullptr, 2048, 1.0f);
+            check(os2.lastCutoffHz() > fcAtIgnored * 2.0,
+                  "MW-to-pressure doubling ignores AT and routes MW to AftertouchDest");
+
+            os2.setGlideDefeatMask(0x04u); // Defeat VCF keytrack glide
+            os2.setModWheel(0.0);
+            os2.processBlock(bl.data(), br.data(), nullptr, 2048, 1.0f);
+            const double fcLow = os2.lastCutoffHz();
+            os2.noteOn(72, 100);
+            os2.processBlock(bl.data(), br.data(), nullptr, 64, 1.0f);
+            check(os2.lastCutoffHz() > fcLow * 3.0, "Selective glide defeat bit 2 snaps VCF keytrack immediately");
+
+            os2.setParam(ParamId::Lfo2ClockSync, 3);
+            os2.onMidiClockTick();
+            os2.onMidiClockStart(); // resets phase cleanly without crash
+        }
+
+        // Regression: inverted-envelope factory patches P159 & P431 are cleanly audible (not clamped at 14 Hz).
+        if (allFactory.size() >= 431) {
+            for (int idx : { 158, 430 }) {
+                Atc1Engine eng;
+                eng.prepare(48000.0);
+                eng.loadPatch(allFactory[size_t(idx)], true);
+                eng.noteOn(48, 110);
+                std::vector<float> a(24000), b(24000);
+                eng.processBlock(a.data(), b.data(), nullptr, 24000, 1.0f);
+                check(rmsOf(a, 256, 24000) > 0.015, "Inverted-envelope factory patch P159/P431 stays cleanly audible");
+            }
         }
     }
 

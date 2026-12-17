@@ -276,6 +276,14 @@ void Atc1Engine::setHostTransport(bool playing, double ppq, double bpm) {
     }
 }
 
+void Atc1Engine::onMidiClockStart() {
+    hasMidiClk_ = false;
+    midiClkTicks_ = 0;
+    if (params_[static_cast<size_t>(ParamId::Lfo2ClockSync)] > 0) {
+        lfo2_.setPhase(0.0);
+    }
+}
+
 void Atc1Engine::onMidiClockTick() {
     if (hasMidiClk_ && sampleCounter_ > lastMidiClkSample_) {
         const double tickSec = double(sampleCounter_ - lastMidiClkSample_) / sampleRate_;
@@ -543,7 +551,8 @@ double Atc1Engine::processOneSample(double extSample) {
     };
 
     const double mwScaled = modWheelSmooth_ * (double(params_[static_cast<size_t>(ParamId::ModWheelDepth)]) / 99.0);
-    const double atScaled = aftertouchSmooth_ * (double(params_[static_cast<size_t>(ParamId::AftertouchDepth)]) / 99.0);
+    const double atSrc = pressureEnabled_ ? aftertouchSmooth_ : modWheelSmooth_;
+    const double atScaled = atSrc * (double(params_[static_cast<size_t>(ParamId::AftertouchDepth)]) / 99.0);
     if (std::abs(mwScaled) > 1e-6) routeCtrl16(params_[static_cast<size_t>(ParamId::ModWheelDest)], mwScaled);
     if (std::abs(atScaled) > 1e-6) routeCtrl16(params_[static_cast<size_t>(ParamId::AftertouchDest)], atScaled);
 
@@ -655,7 +664,10 @@ double Atc1Engine::processOneSample(double extSample) {
     const double masterCents = double(params_[static_cast<size_t>(ParamId::MasterTune)]) * 0.01;
     const double octSemi = double(params_[static_cast<size_t>(ParamId::OctaveTranspose)]) * 12.0;
     const double bendSemi = pitchBendSmooth_ * double(params_[static_cast<size_t>(ParamId::BendOscRange)]);
-    const double commonNote = glidePitch_ + octSemi + masterCents + bendSemi + lfoPitch + e3Pitch;
+    const double commonMod = octSemi + masterCents + bendSemi + lfoPitch + e3Pitch;
+    const double pitchO1 = (glideDefeatMask_ & 0x01u) != 0u ? targetPitch_ : glidePitch_;
+    const double pitchO2 = (glideDefeatMask_ & 0x02u) != 0u ? targetPitch_ : glidePitch_;
+    const double pitchVcf = (glideDefeatMask_ & 0x04u) != 0u ? targetPitch_ : glidePitch_;
 
     const int osc2Mode = params_[static_cast<size_t>(ParamId::Osc2Mode)];
     const bool osc2Sync = (osc2Mode & 1) != 0;
@@ -664,7 +676,7 @@ double Atc1Engine::processOneSample(double extSample) {
     // estimate: OSC 2 fine tune span (+/-1.5 semitones across 0..127 centered at 64).
     const double osc2FineSemi = (double(params_[static_cast<size_t>(ParamId::Osc2Fine)]) - 64.0) * (1.5 / 64.0);
     // Measured P374 sidebands place OSC 2 Free Run near MIDI 14.1 (~18.43 Hz / D0), not C2.
-    const double osc2BaseNote = osc2Free ? (14.1 + masterCents) : commonNote;
+    const double osc2BaseNote = osc2Free ? (14.1 + masterCents) : (pitchO2 + commonMod);
     const double osc2Note = osc2BaseNote + double(params_[static_cast<size_t>(ParamId::Osc2Freq)])
                           + osc2FineSemi + mwO2F + e3O2F + lfoO2F + drift2_;
     const double osc2HzBase = std::clamp(440.0 * std::exp2((osc2Note - 69.0) / 12.0), 8.0, sampleRate_ * 0.45);
@@ -681,7 +693,7 @@ double Atc1Engine::processOneSample(double extSample) {
     const double xmodAmt = std::clamp((double(params_[static_cast<size_t>(ParamId::XModAmount)]) + mwXMod + e3XMod + lfoXMod) / 127.0, 0.0, 1.5);
     const bool xmodToOsc = (xmodDest == 1 || xmodDest == 3);
     const bool xmodToVcf = (xmodDest == 2 || xmodDest == 3);
-    const double osc1NoteBase = commonNote + double(params_[static_cast<size_t>(ParamId::Osc1Freq)])
+    const double osc1NoteBase = pitchO1 + commonMod + double(params_[static_cast<size_t>(ParamId::Osc1Freq)])
                               + mwO1F + e3O1F + lfoO1F + drift1_;
     const double osc1Pw = pwParamToDuty(double(params_[static_cast<size_t>(ParamId::Osc1Pw)]) + mwO1Pw + e3O1Pw + lfoO1Pw);
 
@@ -779,7 +791,7 @@ double Atc1Engine::processOneSample(double extSample) {
         : 0.0;
 
     const double keyTrackNorm = double(params_[static_cast<size_t>(ParamId::VcfKeytrack)]) / 127.0;
-    const double keyTrackUnits = (glidePitch_ + octSemi - 48.0) * ((127.0 / 10.66) / 12.0) * keyTrackNorm;
+    const double keyTrackUnits = (pitchVcf + octSemi - 48.0) * ((127.0 / 10.66) / 12.0) * keyTrackNorm;
     const double env1Units = env1Mod * (92.0 + accent01 * 38.0);
     const double bendVcfUnits = pitchBendSmooth_ * double(params_[static_cast<size_t>(ParamId::BendVcfAmount)]) * 0.60;
     const double xmodVcfUnits = xmodToVcf ? (osc2Out * xmodAmt * 64.0) : 0.0;

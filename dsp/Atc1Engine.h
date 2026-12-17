@@ -273,7 +273,10 @@ public:
     void resetAllControllers(); // MIDI CC 121
     void setHostTempo(double bpm);
     void setHostTransport(bool playing, double ppq, double bpm);
+    void onMidiClockStart();
     void onMidiClockTick();
+    void setPressureEnabled(bool enabled) noexcept { pressureEnabled_ = enabled; }
+    void setGlideDefeatMask(uint8_t mask) noexcept { glideDefeatMask_ = static_cast<uint8_t>(mask & 0x07u); }
 
     // Renders mono synth + optional external mono/summed audio input into stereo float outputs.
     void processBlock(float* outL, float* outR, const float* extIn, int numSamples, float masterGain = 1.0f);
@@ -314,6 +317,8 @@ private:
     bool lfo1Invert_ = false;
     bool lfo2Invert_ = false;
     bool legatoGlide_ = false;
+    bool pressureEnabled_ = true; // false = OS 2.x MW-to-pressure doubling (MW drives AftertouchDest)
+    uint8_t glideDefeatMask_ = 0; // bit 0 = OSC 1, bit 1 = OSC 2, bit 2 = VCF
     FilterCartridgeBank filters_;
     ExpAdsr env1_;
     ExpAdsr env2_;

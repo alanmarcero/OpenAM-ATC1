@@ -16,8 +16,7 @@
 #include <type_traits>
 #include <vector>
 
-class OpenAMAtc1Processor final : public juce::AudioProcessor,
-                                  private juce::AudioProcessorValueTreeState::Listener {
+class OpenAMAtc1Processor final : public juce::AudioProcessor {
 public:
     static constexpr int kFactoryBankCount = 4;
     static constexpr int kUserBankIndex = 4;
@@ -40,6 +39,8 @@ public:
         bool saveArmed = false;
         bool isEdited = false;
         bool compareActive = false;
+        bool pressureEnabled = true;
+        uint8_t glideDefeatMask = 0;
         std::array<int, atc1::kParamCount> assignedCc{};
         float pitchBend = 0.0f;
         float modWheel = 0.0f;
@@ -95,6 +96,8 @@ public:
     void uiPressPad(int padIndex);
     void uiSetHoldExitBank(bool held);
     void uiSetHoldSave(bool held);
+    void uiSetHoldPressure(bool held);
+    void uiSetHoldGlide(bool held);
     void uiClearSaveArmed();
     void uiToggleCompareOrMidiCh();
     void uiStepEncoder(int deltaSteps);
@@ -112,6 +115,7 @@ public:
     void uiRandomizePatch(uint32_t seed);
     void uiInitPatch();
     void uiSendBankSysex();
+    void uiSendSingleSysex();
 
     // Bank & patch browsing.
     int getBankPatchCount(int bankIndex) const;
@@ -186,7 +190,6 @@ private:
     static_assert(std::is_trivially_copyable_v<AudioPendingEvent>);
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParamLayout();
-    void parameterChanged(const juce::String& parameterID, float newValue) override;
 
     void loadEmbeddedFactoryBanks();
     void seedNativeCcMappings();
@@ -198,7 +201,9 @@ private:
                            const juce::String& name, bool respectLocks, bool resetEnvs);
     void enqueueAudioPatch(const atc1::Patch& patch, bool resetEnvs, uint64_t uiEpoch);
     std::array<atc1::Patch, atc1::kBankPatchCount> buildCurrentBankForSysex() const;
+    void enqueueSysexBytes(const std::vector<uint8_t>& syx);
     void enqueueBankSysexTransmit();
+    void enqueueSingleSysexTransmit();
     void pushAudioPendingEvent(const AudioPendingEvent& ev) noexcept;
     void discardPendingAudioChangesLocked() const;
     void reconcilePendingAudioChangesLocked() const;
@@ -219,7 +224,6 @@ private:
     juce::MidiBuffer outgoingMidi_;
     double sampleRate_ = 48000.0;
     int bankSelectMsb_ = 0;
-    int bankSelectLsb_ = 0;
     int pendingBankSelect_ = 0;
     bool sawBankMsbSincePc_ = false;
     bool bankSelectArmed_ = false;
@@ -289,14 +293,17 @@ private:
     std::atomic<int> activeEditParam_{ static_cast<int>(atc1::ParamId::VcfCutoff) };
     std::atomic<bool> holdExitBank_{ false };
     std::atomic<bool> holdSave_{ false };
+    std::atomic<bool> holdPressure_{ false };
+    std::atomic<bool> holdGlide_{ false };
     std::atomic<bool> saveArmed_{ false };
     std::atomic<bool> compareActive_{ false };
+    std::atomic<bool> pressureEnabled_{ true };
+    std::atomic<uint8_t> glideDefeatMask_{ 0 };
     std::atomic<bool> localControl_{ true };
     std::array<int, atc1::kParamCount> compareBackup_{};
     std::atomic<bool> editorExpanded_{ true };
     std::atomic<double> uiScale_{ 1.0 };
     std::atomic<uint32_t> stateRevision_{ 0 };
-    std::atomic<bool> pushingProgram_{ false };
 
     // Atomic audio-thread -> UI telemetry.
     std::atomic<float> pitchBendNow_{ 0.0f };

@@ -224,7 +224,6 @@ void OpenAMAtc1Processor::reset() {
     modWheelMsb_ = 0;
     modWheelLsb_ = 0;
     bankSelectMsb_ = 0;
-    bankSelectLsb_ = 0;
     sawBankMsbSincePc_ = false;
     bankSelectArmed_ = false;
     pitchBendNow_.store(0.0f, std::memory_order_relaxed);
@@ -249,11 +248,6 @@ bool OpenAMAtc1Processor::isGlobalParam(atc1::ParamId id) const {
     return id == atc1::ParamId::MidiChannel
         || id == atc1::ParamId::MasterTune
         || id == atc1::ParamId::PatchVolume;
-}
-
-void OpenAMAtc1Processor::parameterChanged(const juce::String&, float) {
-    // Strictly lock-free/no-op: syncEffectiveParamsToEngine() atomically reads rawParams_
-    // on the audio thread, and front-panel edits update activeEditParam_ / selectedPad_ on the UI thread.
 }
 
 void OpenAMAtc1Processor::pushCommand(UiCommand cmd) {
@@ -300,6 +294,14 @@ std::array<atc1::Patch, atc1::kBankPatchCount> OpenAMAtc1Processor::buildCurrent
     return patches;
 }
 
+void OpenAMAtc1Processor::enqueueSysexBytes(const std::vector<uint8_t>& syx) {
+    if (syx.empty() || syx.size() > txSysexBuf_.size()) return;
+    const juce::SpinLock::ScopedLockType guard(txSysexLock_);
+    std::memcpy(txSysexBuf_.data(), syx.data(), syx.size());
+    txSysexLen_ = syx.size();
+    hasTxSysex_.store(true, std::memory_order_release);
+}
+
 void OpenAMAtc1Processor::enqueueBankSysexTransmit() {
     std::array<atc1::Patch, atc1::kBankPatchCount> patches{};
     {
@@ -308,12 +310,19 @@ void OpenAMAtc1Processor::enqueueBankSysexTransmit() {
         flushDirtyApvtsToPatch();
         patches = buildCurrentBankForSysex();
     }
-    const auto syx = atc1::encodeBankSysex(patches);
-    if (syx.size() != atc1::kBankDumpBytes) return;
-    const juce::SpinLock::ScopedLockType guard(txSysexLock_);
-    std::memcpy(txSysexBuf_.data(), syx.data(), syx.size());
-    txSysexLen_ = syx.size();
-    hasTxSysex_.store(true, std::memory_order_release);
+    enqueueSysexBytes(atc1::encodeBankSysex(patches));
+}
+
+void OpenAMAtc1Processor::enqueueSingleSysexTransmit() {
+    std::vector<uint8_t> syx;
+    {
+        const juce::ScopedLock readGuard(audioPendingReadMutex_);
+        reconcilePendingAudioChangesLocked();
+        flushDirtyApvtsToPatch();
+        const juce::ScopedLock sl(bankMutex_);
+        syx = atc1::encodeSingleSysex(currentPatch_);
+    }
+    enqueueSysexBytes(syx);
 }
 
 void OpenAMAtc1Processor::pushAudioPendingEvent(const AudioPendingEvent& ev) noexcept {
@@ -462,6 +471,10 @@ void OpenAMAtc1Processor::handleMidiMessage(const juce::MidiMessage& msg, bool b
         engine_.onMidiClockTick();
         return;
     }
+    if (msg.isMidiStart()) {
+        engine_.onMidiClockStart();
+        return;
+    }
 
     // Filter external channel voice messages when MidiChannel > 0 (0 = OMNI).
     const int midiChParam = engine_.getParam(atc1::ParamId::MidiChannel);
@@ -577,8 +590,8 @@ void OpenAMAtc1Processor::handleMidiMessage(const juce::MidiMessage& msg, bool b
     const int cc = msg.getControllerNumber();
     const int val = msg.getControllerValue();
 
-    // Wiggle-to-learn captures any incoming CC first (including CC 120/123).
-    if (midiCc_.isLearning()) {
+    // Wiggle-to-learn captures external incoming CCs first (never internal UI Panic / Mod Wheel).
+    if (!bypassChannelFilter && midiCc_.isLearning()) {
         midiCc_.applyCc(cc, val);
         return;
     }
@@ -587,8 +600,9 @@ void OpenAMAtc1Processor::handleMidiMessage(const juce::MidiMessage& msg, bool b
         bankSelectArmed_ = false;
     }
 
-    // Apply mapped CCs (35 native + custom) before built-in handlers so remapped CCs never double-route.
-    if (midiCc_.applyCc(cc, val)) {
+    // Apply mapped CCs (35 native + custom) before built-in handlers for external MIDI only,
+    // so remapped external CCs never double-route and internal UI Panic/Mod Wheel cannot consume learnIndex_.
+    if (!bypassChannelFilter && midiCc_.applyCc(cc, val)) {
         return;
     }
 
@@ -630,7 +644,6 @@ void OpenAMAtc1Processor::handleMidiMessage(const juce::MidiMessage& msg, bool b
     }
 
     if (cc == 32) {
-        bankSelectLsb_ = val;
         const bool allowed = sawBankMsbSincePc_
             ? (bankSelectArmed_ && bankSelectMsb_ == 0)
             : (bankSelectMsb_ == 0);
@@ -683,6 +696,8 @@ void OpenAMAtc1Processor::handleMidiMessage(const juce::MidiMessage& msg, bool b
 }
 
 void OpenAMAtc1Processor::syncEffectiveParamsToEngine() {
+    engine_.setPressureEnabled(pressureEnabled_.load(std::memory_order_relaxed));
+    engine_.setGlideDefeatMask(glideDefeatMask_.load(std::memory_order_relaxed));
     const bool apvtsSynced = !reconcilingApvts_.load(std::memory_order_acquire)
         && reconciledAudioSeq_.load(std::memory_order_acquire) >= audioEventSeq_;
 
@@ -849,7 +864,6 @@ void OpenAMAtc1Processor::applyPatchToState(const atc1::Patch& patch, int bankIn
     ++uiPatchEpoch_;
     discardPendingAudioChangesLocked();
     reconcilingApvts_.store(true, std::memory_order_release);
-    pushingProgram_.store(true, std::memory_order_release);
 
     atc1::Patch merged = patch;
     {
@@ -881,7 +895,6 @@ void OpenAMAtc1Processor::applyPatchToState(const atc1::Patch& patch, int bankIn
     compareActive_.store(false, std::memory_order_relaxed);
 
     enqueueAudioPatch(merged, resetEnvs, uiPatchEpoch_);
-    pushingProgram_.store(false, std::memory_order_release);
     reconcilingApvts_.store(false, std::memory_order_release);
 }
 
@@ -898,7 +911,6 @@ void OpenAMAtc1Processor::flushDirtyApvtsToPatch() {
 }
 
 void OpenAMAtc1Processor::writeParamsToApvts(const std::array<int, atc1::kParamCount>& values) {
-    pushingProgram_.store(true, std::memory_order_release);
     for (size_t i = 0; i < atc1::kParamCount; ++i) {
         const auto& s = atc1::allParams()[i];
         midiCc_.clearOverride(s.apvtsId);
@@ -906,7 +918,6 @@ void OpenAMAtc1Processor::writeParamsToApvts(const std::array<int, atc1::kParamC
             param->setValueNotifyingHost(param->convertTo0to1(static_cast<float>(values[i])));
         }
     }
-    pushingProgram_.store(false, std::memory_order_release);
 }
 
 int OpenAMAtc1Processor::getNumPrograms() {
@@ -1043,7 +1054,6 @@ void OpenAMAtc1Processor::reconcilePendingAudioChangesLocked() const {
     }
 
     self->reconcilingApvts_.store(true, std::memory_order_release);
-    self->pushingProgram_.store(true, std::memory_order_release);
     {
         // Keep any post-PC/SysEx MIDI CC overrides intact on top of the reconciled host patch value,
         // so concurrent CCs are never wiped.
@@ -1082,7 +1092,6 @@ void OpenAMAtc1Processor::reconcilePendingAudioChangesLocked() const {
     }
     self->saveArmed_.store(false, std::memory_order_relaxed);
     self->compareActive_.store(false, std::memory_order_relaxed);
-    self->pushingProgram_.store(false, std::memory_order_release);
     self->reconciledAudioSeq_.store(maxSeenSeq, std::memory_order_release);
     self->reconcilingApvts_.store(false, std::memory_order_release);
     self->stateRevision_.fetch_add(1, std::memory_order_relaxed);
@@ -1124,6 +1133,8 @@ OpenAMAtc1Processor::UiSnapshot OpenAMAtc1Processor::getUiSnapshot() const {
     snap.holdSave = holdSave_.load(std::memory_order_relaxed);
     snap.saveArmed = saveArmed_.load(std::memory_order_relaxed);
     snap.compareActive = compareActive_.load(std::memory_order_relaxed);
+    snap.pressureEnabled = pressureEnabled_.load(std::memory_order_relaxed);
+    snap.glideDefeatMask = glideDefeatMask_.load(std::memory_order_relaxed);
     snap.pitchBend = pitchBendNow_.load(std::memory_order_relaxed);
     snap.modWheel = modWheelNow_.load(std::memory_order_relaxed);
     snap.heldNotesLo = heldNotesLo_.load(std::memory_order_relaxed);
@@ -1172,6 +1183,14 @@ void OpenAMAtc1Processor::uiSetHoldExitBank(bool held) {
 
 void OpenAMAtc1Processor::uiSetHoldSave(bool held) {
     holdSave_.store(held, std::memory_order_relaxed);
+}
+
+void OpenAMAtc1Processor::uiSetHoldPressure(bool held) {
+    holdPressure_.store(held, std::memory_order_relaxed);
+}
+
+void OpenAMAtc1Processor::uiSetHoldGlide(bool held) {
+    holdGlide_.store(held, std::memory_order_relaxed);
 }
 
 void OpenAMAtc1Processor::uiClearSaveArmed() {
@@ -1251,8 +1270,14 @@ void OpenAMAtc1Processor::uiPressPad(int padIndex) {
         return;
     }
 
-    // PadExitBank (18): Hold SAVE + EXIT/BANK transmits a bank dump; armed SAVE + EXIT/BANK only cancels SAVE.
+    // PadExitBank (18): Hold PRESSURE + EXIT toggles MW-to-pressure doubling (OS 2.x);
+    // Hold SAVE + EXIT/BANK transmits a bank dump; armed SAVE + EXIT/BANK only cancels SAVE.
     if (padIndex == atc1::PadExitBank) {
+        if (holdPressure_.load(std::memory_order_relaxed)) {
+            pressureEnabled_.store(!pressureEnabled_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            stateRevision_.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
         if (holdSave_.load(std::memory_order_relaxed)) {
             enqueueBankSysexTransmit();
         }
@@ -1260,6 +1285,26 @@ void OpenAMAtc1Processor::uiPressPad(int padIndex) {
         selectedPad_.store(atc1::PadExitBank, std::memory_order_relaxed);
         selectedSubPress_.store(0, std::memory_order_relaxed);
         return;
+    }
+
+    // Hold SAVE + WAVE 1/2 transmits a 74-byte single-patch SysEx dump ([MANX] p. 23).
+    if (padIndex == atc1::PadWave12 && holdSave_.load(std::memory_order_relaxed)) {
+        enqueueSingleSysexTransmit();
+        saveArmed_.store(false, std::memory_order_relaxed);
+        return;
+    }
+
+    // Hold GLIDE + OSC 1 freq / OSC 2 freq / VCF freq toggles selective glide defeat (OS 2.x).
+    if (holdGlide_.load(std::memory_order_relaxed)) {
+        uint8_t bit = 0u;
+        if (padIndex == atc1::PadOsc1Freq) bit = 0x01u;
+        if (padIndex == atc1::PadOsc2FreqTune) bit = 0x02u;
+        if (padIndex == atc1::PadVcfFreq) bit = 0x04u;
+        if (bit != 0u) {
+            glideDefeatMask_.fetch_xor(bit, std::memory_order_relaxed);
+            stateRevision_.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
     }
 
     saveArmed_.store(false, std::memory_order_relaxed);
@@ -1441,6 +1486,10 @@ void OpenAMAtc1Processor::uiInitPatch() {
 
 void OpenAMAtc1Processor::uiSendBankSysex() {
     enqueueBankSysexTransmit();
+}
+
+void OpenAMAtc1Processor::uiSendSingleSysex() {
+    enqueueSingleSysexTransmit();
 }
 
 void OpenAMAtc1Processor::uiRandomizePatch(uint32_t seed) {
@@ -1695,6 +1744,8 @@ void OpenAMAtc1Processor::getStateInformation(juce::MemoryBlock& destData) {
         root.setProperty("activeSlot", activeSlot_.load(std::memory_order_relaxed), nullptr);
         root.setProperty("editorExpanded", editorExpanded_.load(std::memory_order_relaxed), nullptr);
         root.setProperty("uiScale", uiScale_.load(std::memory_order_relaxed), nullptr);
+        root.setProperty("pressureEnabled", pressureEnabled_.load(std::memory_order_relaxed), nullptr);
+        root.setProperty("glideDefeatMask", static_cast<int>(glideDefeatMask_.load(std::memory_order_relaxed)), nullptr);
 
         {
             const juce::ScopedLock sl(bankMutex_);
@@ -1734,9 +1785,7 @@ void OpenAMAtc1Processor::setStateInformation(const void* data, int sizeInBytes)
         reconcilingApvts_.store(true, std::memory_order_release);
         auto cleaned = root.createCopy();
         stripSuiteChildren(cleaned);
-        pushingProgram_.store(true, std::memory_order_release);
         apvts_.replaceState(cleaned);
-        pushingProgram_.store(false, std::memory_order_release);
         flushDirtyApvtsToPatch();
         {
             const juce::ScopedLock sl(bankMutex_);
@@ -1761,6 +1810,10 @@ void OpenAMAtc1Processor::setStateInformation(const void* data, int sizeInBytes)
                       std::memory_order_relaxed);
     editorExpanded_.store(static_cast<bool>(root.getProperty("editorExpanded", true)),
                           std::memory_order_relaxed);
+    pressureEnabled_.store(static_cast<bool>(root.getProperty("pressureEnabled", true)),
+                           std::memory_order_relaxed);
+    glideDefeatMask_.store(static_cast<uint8_t>(std::clamp(static_cast<int>(root.getProperty("glideDefeatMask", 0)), 0, 7)),
+                           std::memory_order_relaxed);
     const double savedScale = static_cast<double>(root.getProperty("uiScale", 1.0));
     if (savedScale > 0.2 && savedScale < 3.5) {
         uiScale_.store(savedScale, std::memory_order_relaxed);
@@ -1788,9 +1841,7 @@ void OpenAMAtc1Processor::setStateInformation(const void* data, int sizeInBytes)
     if (paramsWrap.isValid() && paramsWrap.getNumChildren() > 0) {
         auto paramsTree = paramsWrap.getChild(0).createCopy();
         stripSuiteChildren(paramsTree);
-        pushingProgram_.store(true, std::memory_order_release);
         apvts_.replaceState(paramsTree);
-        pushingProgram_.store(false, std::memory_order_release);
     }
 
     flushDirtyApvtsToPatch();

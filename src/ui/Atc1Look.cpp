@@ -587,27 +587,19 @@ void drawMembranePad(juce::Graphics& g, juce::Rectangle<float> rect,
         pad.getCentreX() - domeD * 0.5f,
         pad.getCentreY() - domeD * 0.5f,
         domeD, domeD);
+    const auto domeBase = activeLed ? base.brighter(0.16f) : base;
     juce::ColourGradient domeGrad(
-        base.brighter(0.14f), dome.getX(), dome.getY(),
-        base.darker(0.16f), dome.getRight(), dome.getBottom(), true);
+        domeBase.brighter(0.14f), dome.getX(), dome.getY(),
+        domeBase.darker(0.16f), dome.getRight(), dome.getBottom(), true);
     g.setGradientFill(domeGrad);
     g.fillEllipse(dome);
     g.setColour(juce::Colour(0x8814161b));
     g.drawEllipse(dome, 1.15f);
 
-    // Selected border highlight.
+    // Selected border highlight (real Black Classic 2U membrane pads have no corner LEDs).
     if (selected) {
         g.setColour(juce::Colours::white.withAlpha(0.85f));
         g.drawRoundedRectangle(pad.reduced(0.5f), 2.0f, 1.3f);
-    }
-
-    // Pinpoint red jewel LED indicator on upper-right corner of active/selected pad.
-    if (activeLed || selected) {
-        drawJewelLed(g, pad.getRight() - 5.2f, pad.getY() + 5.2f, 2.3f, true);
-    }
-    if (!activeLed && !selected) {
-        g.setColour(juce::Colour(0x45121418));
-        g.fillEllipse(pad.getRight() - 6.8f, pad.getY() + 3.6f, 3.2f, 3.2f);
     }
 
     // Crisp silkscreen label printed cleanly right above the pad.
@@ -692,9 +684,9 @@ void drawCartridgeUnit(juce::Graphics& g, juce::Rectangle<float> slotRect,
     g.setColour(active ? accent.withAlpha(0.85f) : juce::Colour(0x28ffffff));
     g.drawRoundedRectangle(body, 3.0f, active ? 1.5f : 0.9f);
 
-    // Horizontal color-coded pastel accent bar at top of cartridge faceplate (inset clear of side LEDs).
-    const float barTrimL = (cartIndex >= 2) ? 24.0f : 10.0f;
-    const float barTrimR = (cartIndex < 2) ? 24.0f : 10.0f;
+    // Horizontal color-coded pastel accent bar at top of cartridge faceplate (inset clear of outer/funnel LEDs).
+    const float barTrimL = (cartIndex < 2) ? 24.0f : 10.0f;
+    const float barTrimR = (cartIndex >= 2) ? 24.0f : 10.0f;
     const auto bar = juce::Rectangle<float>(body.getX() + barTrimL, body.getY() + 6.0f,
                                             body.getWidth() - barTrimL - barTrimR, 3.6f);
     g.setColour(accent.withAlpha(active ? 1.0f : 0.48f));

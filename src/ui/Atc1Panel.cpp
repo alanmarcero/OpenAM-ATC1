@@ -455,13 +455,13 @@ void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
                juce::Rectangle<float>(mmToX(178.0f), brY - 6.0f, mmToW(32.5f), 12.0f),
                juce::Justification::centred, false);
 
-    // Row index numerals (LFO 1/2, OSC 1/2).
+    // Row index numerals placed per Black Classic hardware photo (between LFO cols 1-2 & OSC cols 2-3).
     g.setFont(fontHeader(10.5f));
     g.setColour(juce::Colour(kColInkLight).withAlpha(0.84f));
-    g.drawText("1", juce::Rectangle<float>(mmToX(99.5f), mmToY(19.6f), 12.0f, 13.0f), juce::Justification::centred, false);
-    g.drawText("2", juce::Rectangle<float>(mmToX(99.5f), mmToY(42.4f), 12.0f, 13.0f), juce::Justification::centred, false);
-    g.drawText("1", juce::Rectangle<float>(mmToX(219.2f), mmToY(22.2f), 12.0f, 14.0f), juce::Justification::centred, false);
-    g.drawText("2", juce::Rectangle<float>(mmToX(219.2f), mmToY(46.0f), 12.0f, 14.0f), juce::Justification::centred, false);
+    g.drawText("1", juce::Rectangle<float>(mmToX(123.0f) - 6.0f, mmToY(24.8f) - 6.5f, 12.0f, 13.0f), juce::Justification::centred, false);
+    g.drawText("2", juce::Rectangle<float>(mmToX(123.0f) - 6.0f, mmToY(48.6f) - 6.5f, 12.0f, 13.0f), juce::Justification::centred, false);
+    g.drawText("1", juce::Rectangle<float>(mmToX(265.4f) - 6.0f, mmToY(24.8f) - 6.5f, 12.0f, 13.0f), juce::Justification::centred, false);
+    g.drawText("2", juce::Rectangle<float>(mmToX(265.4f) - 6.0f, mmToY(48.6f) - 6.5f, 12.0f, 13.0f), juce::Justification::centred, false);
 
     // Authentic white silkscreen ENVELOPES micro-labels: VCF (Row 1) and VCA (Row 2) between decay & sustain.
     g.setFont(fontHeader(8.8f));
@@ -532,7 +532,7 @@ void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
                juce::Justification::centred, false);
     g.setColour(juce::Colour(kColInkLight).withAlpha(0.75f));
     g.setFont(fontPad(7.8f));
-    g.drawText("A  B  C  D",
+    g.drawText("PRESS",
                juce::Rectangle<float>(medCx - medR + 6.0f, medCy + 12.0f, (medR - 6.0f) * 2.0f, 11.0f),
                juce::Justification::centred, false);
     if (!kTrademarkFree) {
@@ -816,13 +816,13 @@ void Atc1Panel::paintCartridgeBayDynamic(juce::Graphics& g) const {
         const bool isAct = (activeCart == i);
         drawCartridgeUnit(g, r, i, isAct, hoveredCart_ == i);
 
-        // Centered top A/B/C/D slot letter + glowing red jewel LED on funnel edge.
+        // Centered top A/B/C/D slot letter + glowing red jewel LED on outer/left-right symmetric edge.
         g.setColour(isAct ? juce::Colours::white : juce::Colour(kColInkDim));
         g.setFont(fontHeader(9.4f));
         g.drawText(kSlotLetters[i],
                    juce::Rectangle<float>(r.getCentreX() - 10.0f, kCartY + 3.5f, 20.0f, 11.0f),
                    juce::Justification::centred, false);
-        const float ledX = (i < 2) ? (r.getRight() - 17.0f) : (r.getX() + 17.0f);
+        const float ledX = (i < 2) ? (r.getX() + 17.0f) : (r.getRight() - 17.0f);
         const float ledY = r.getY() + 14.0f;
         drawJewelLed(g, ledX, ledY, 3.4f, isAct);
     }
@@ -1558,9 +1558,22 @@ void Atc1Panel::mouseDown(const juce::MouseEvent& e) {
             processor_.uiSetHoldSave(true);
             dragMode_ = DragMode::PadHoldSave;
         }
+        if (i == atc1::PadPressure) {
+            processor_.uiSetHoldPressure(true);
+        }
+        if (i == atc1::PadGlide) {
+            processor_.uiSetHoldGlide(true);
+        }
+        const bool wasHoldSave = snap_.holdSave;
         processor_.uiPressPad(i);
         refreshSnapshot();
         if (!deterministicSnapshot_) {
+            if (wasHoldSave && i == atc1::PadWave12) {
+                ledBannerText_ = "Snd";
+                ledBannerTicks_ = 20;
+                repaint();
+                return;
+            }
             if (i == atc1::PadInvert) {
                 static constexpr const char* kInv[4] = { "OFF", "UCF", "En3", "F-3" };
                 const int mask = (snap_.paramValue(atc1::ParamId::Env1Invert) != 0 ? 1 : 0)
@@ -1864,6 +1877,12 @@ void Atc1Panel::mouseUp(const juce::MouseEvent& e) {
         if (pressedPad_ == atc1::PadSave) {
             processor_.uiSetHoldSave(false);
         }
+        if (pressedPad_ == atc1::PadPressure) {
+            processor_.uiSetHoldPressure(false);
+        }
+        if (pressedPad_ == atc1::PadGlide) {
+            processor_.uiSetHoldGlide(false);
+        }
         pressedPad_ = -1;
     }
 
@@ -2074,6 +2093,8 @@ void Atc1Panel::releaseAllPerformanceInputs() {
         processor_.uiSetHoldSave(false);
         dragMode_ = DragMode::None;
     }
+    processor_.uiSetHoldPressure(false);
+    processor_.uiSetHoldGlide(false);
 
     repeatStepDir_ = 0;
     repeatTicks_ = 0;

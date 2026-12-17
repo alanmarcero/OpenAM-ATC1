@@ -2,6 +2,8 @@
  * Copyright (C) 2026 Alan Marcero (OpenAM-ATC1) */
 #pragma once
 
+#include "../src/Atc1Params.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdio>
@@ -9,8 +11,8 @@
 
 namespace atc1 {
 
-// Verbatim factory patch names from the 1996 Studio Electronics ATC-1 Manual
-// (Banks 1-3: MINI #001-128, S.E.M. #129-256, 303 #257-384; Bank 4: 2600 #385-512).
+// Factory patch names from the 1996 Studio Electronics ATC-1 Manual (p. 24-26;
+// bracketed #98-107 Pulsar Series numbered 1-10, minor print typos/spacing normalized).
 inline std::string factoryPatchName(int bankIdx, int slotIdx) {
     static constexpr const char* kBank1Mini[128] = {
         "Yeah", "Tongue Depressant", "Guide Vocal", "I Spilled",
@@ -123,7 +125,7 @@ inline std::string factoryPatchName(int bankIdx, int slotIdx) {
     if (bankIdx == 2) return kBank3Tb303[slotIdx];
 
     char buf[32]{};
-    std::snprintf(buf, sizeof(buf), "2600 Patch #%03d", 385 + slotIdx);
+    std::snprintf(buf, sizeof(buf), kTrademarkFree ? "Bank 4 Patch #%03d" : "2600 Patch #%03d", 385 + slotIdx);
     return std::string(buf);
 }
 

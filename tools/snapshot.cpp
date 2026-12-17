@@ -1299,9 +1299,10 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                           "Program Change with CC 32 = 4 addresses User Bank on audio thread");
                 }
 
-                // Lossless export round-trip across all 512 embedded factory patches (no byte mutated by load + flush).
+                // Lossless round-trip across ALL 512 individual embedded factory patches (load + flush + state raw64).
                 {
                     int losslessFails = 0;
+                    int checkedCount = 0;
                     const std::array<const char*, 4> bankFiles = {{
                         "presets/atc1_factory_1998_bank1.syx",
                         "presets/atc1_factory_1998_bank2.syx",
@@ -1317,37 +1318,88 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                         std::vector<atc1::Patch> origPatches;
                         atc1::parseSysexStream(static_cast<const uint8_t*>(origMb.getData()), origMb.getSize(), origPatches);
                         if (origPatches.size() != atc1::kBankPatchCount) continue;
-                        fresh.uiSelectProgram(b, 0);
-                        fresh.flushDirtyApvtsToPatch();
-                        const auto expFile = tempStorage.getChildFile("lossless_b" + juce::String(b) + ".syx");
-                        juce::String cav;
-                        fresh.exportCurrentBankSysex(expFile, cav);
-                        juce::MemoryBlock expMb;
-                        expFile.loadFileAsData(expMb);
-                        if (expMb != origMb) ++losslessFails;
-                    }
-                    // Also check P504 (Bank 4 slot 119, raw[55]=127) and a sample of patches directly via uiSelectProgram + export.
-                    const auto b4File = cwd.getChildFile(bankFiles[3]);
-                    if (b4File.existsAsFile()) {
-                        juce::MemoryBlock b4Mb;
-                        b4File.loadFileAsData(b4Mb);
-                        std::vector<atc1::Patch> b4Patches;
-                        atc1::parseSysexStream(static_cast<const uint8_t*>(b4Mb.getData()), b4Mb.getSize(), b4Patches);
-                        for (int slot : { 0, 119, 120, 127 }) {
-                            fresh.uiSelectProgram(3, slot);
+                        for (int slot = 0; slot < static_cast<int>(atc1::kBankPatchCount); ++slot) {
+                            fresh.uiSelectProgram(b, slot);
                             fresh.flushDirtyApvtsToPatch();
-                            const auto singleFile = tempStorage.getChildFile("lossless_s" + juce::String(slot) + ".syx");
-                            juce::String cav;
-                            fresh.exportCurrentPatchSysex(singleFile, cav);
-                            juce::MemoryBlock sMb;
-                            singleFile.loadFileAsData(sMb);
-                            std::vector<atc1::Patch> decS;
-                            atc1::parseSysexStream(static_cast<const uint8_t*>(sMb.getData()), sMb.getSize(), decS);
-                            if (decS.size() != 1 || decS[0].raw != b4Patches[size_t(slot)].raw) ++losslessFails;
+                            juce::MemoryBlock stMb;
+                            fresh.getStateInformation(stMb);
+                            auto xml = juce::AudioProcessor::getXmlFromBinary(stMb.getData(), static_cast<int>(stMb.getSize()));
+                            if (xml == nullptr) { ++losslessFails; continue; }
+                            const auto tree = juce::ValueTree::fromXml(*xml);
+                            juce::MemoryBlock rawMb;
+                            rawMb.fromBase64Encoding(tree.getProperty("raw64", "").toString());
+                            if (rawMb.getSize() != atc1::kRawPatchBytes
+                                || std::memcmp(rawMb.getData(), origPatches[size_t(slot)].raw.data(), atc1::kRawPatchBytes) != 0) {
+                                ++losslessFails;
+                            }
+                            ++checkedCount;
                         }
                     }
-                    check(losslessFails == 0,
-                          "Embedded factory banks & P504/P505 (raw[55]=127) survive load + flush + export bit-for-bit");
+                    check(checkedCount == 512 && losslessFails == 0,
+                          "All 512 embedded factory patches survive load + flush + getStateInformation bit-for-bit");
+                }
+
+                // UI CC TX, Hold SAVE + WAVE single-patch dump, 0xFA Start, MIDI learn guard, OS 2.x toggles & state.
+                {
+                    fresh.uiSetParam(atc1::ParamId::VcfCutoff, 55);
+                    juce::AudioBuffer<float> txA(2, 128);
+                    txA.clear();
+                    juce::MidiBuffer txM;
+                    fresh.processBlock(txA, txM);
+                    bool gotCc105 = false;
+                    for (const auto meta : txM) {
+                        const auto m = meta.getMessage();
+                        if (m.isController() && m.getControllerNumber() == 105 && m.getControllerValue() == 55) {
+                            gotCc105 = true;
+                        }
+                    }
+                    check(gotCc105, "uiSetParam transmits assigned CC 105 on MIDI Out");
+
+                    fresh.uiSetHoldSave(true);
+                    fresh.uiPressPad(atc1::PadWave12);
+                    fresh.uiSetHoldSave(false);
+                    txM.clear();
+                    fresh.processBlock(txA, txM);
+                    bool gotSingleSyx = false;
+                    for (const auto meta : txM) {
+                        if (meta.getMessage().isSysEx()
+                            && meta.getMessage().getRawDataSize() == static_cast<int>(atc1::kSingleDumpBytes)) {
+                            gotSingleSyx = true;
+                        }
+                    }
+                    check(gotSingleSyx, "Hold SAVE + WAVE 1/2 transmits 74-byte single-patch SysEx");
+
+                    // 0xFA MIDI Start does not light MIDI LED.
+                    pumpAudio(fresh, 30, 256);
+                    juce::MidiBuffer startBuf;
+                    startBuf.addEvent(juce::MidiMessage::midiStart(), 0);
+                    pumpAudio(fresh, 1, 256, &startBuf);
+                    check(!fresh.getUiSnapshot().midiLedLit, "0xFA MIDI Start does not light MIDI LED");
+
+                    // Internal uiPanic() does not hijack active MIDI learn.
+                    fresh.midiCc().startLearn("vcf_res");
+                    fresh.uiPanic();
+                    pumpAudio(fresh, 1, 256);
+                    check(fresh.midiCc().isLearning() && fresh.midiCc().assignment("vcf_res") == 106,
+                          "Internal UI Panic does not hijack active hardware MIDI Learn");
+                    fresh.midiCc().cancelLearn();
+
+                    // Hold PRESSURE + EXIT (MW-to-pressure doubling) & Hold GLIDE + OSC 1 Freq persist in state.
+                    fresh.uiSetHoldPressure(true);
+                    fresh.uiPressPad(atc1::PadExitBank);
+                    fresh.uiSetHoldPressure(false);
+                    fresh.uiSetHoldGlide(true);
+                    fresh.uiPressPad(atc1::PadOsc1Freq);
+                    fresh.uiSetHoldGlide(false);
+                    check(!fresh.getUiSnapshot().pressureEnabled && fresh.getUiSnapshot().glideDefeatMask == 0x01u,
+                          "Hold PRESSURE + EXIT and Hold GLIDE + OSC 1 Freq toggle OS 2.x flags");
+                    juce::MemoryBlock os2Blob;
+                    fresh.getStateInformation(os2Blob);
+                    OpenAMAtc1Processor fresh2;
+                    fresh2.setTestStorageFolder(tempStorage);
+                    fresh2.setStateInformation(os2Blob.getData(), static_cast<int>(os2Blob.getSize()));
+                    check(!fresh2.getUiSnapshot().pressureEnabled && fresh2.getUiSnapshot().glideDefeatMask == 0x01u,
+                          "OS 2.x pressureEnabled and glideDefeatMask persist across state round-trip");
                 }
             }
         }
