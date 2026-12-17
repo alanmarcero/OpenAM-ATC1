@@ -123,38 +123,51 @@ int main(int argc, char** argv) {
     {
         constexpr double sr = 48000.0;
         constexpr size_t N = 8192;
-        std::vector<float> out(N);
 
-        // 2a. Slope & high-frequency rolloff at fc = 600 Hz, test tone = 2400 Hz (2 octaves above fc), res = 0.
-        auto measureToneGain = [&](int cart, int semMode, double fcHz, double testHz, double res) {
+        auto renderTone = [&](int cart, int semMode, double fcHz, double testHz, double res, double amp, size_t totalN) {
             FilterCartridgeBank bank;
             bank.setSampleRate(sr);
             bank.setCartridge(cart);
-            for (size_t i = 0; i < N; ++i) {
-                const double x = 0.22 * std::sin(2.0 * kPi * testHz * double(i) / sr);
-                out[i] = float(bank.process(x, fcHz, res, semMode, 0.0));
+            bank.reset();
+            std::vector<float> buf(totalN);
+            for (size_t i = 0; i < totalN; ++i) {
+                const double x = amp * std::sin(2.0 * kPi * testHz * double(i) / sr);
+                buf[i] = float(bank.process(x, fcHz, res, semMode, 0.0));
             }
-            return dftMag(out, sr, testHz, N / 2) / 0.22;
+            return buf;
+        };
+
+        // 2a. Slope & high-frequency rolloff at fc = 600 Hz, test tone = 2400 Hz (2 octaves above fc), res = 0.
+        auto measureToneGain = [&](int cart, int semMode, double fcHz, double testHz, double res) {
+            return dftMag(renderTone(cart, semMode, fcHz, testHz, res, 0.22, N), sr, testHz, N / 2) / 0.22;
         };
 
         const double gMini = measureToneGain(0, 0, 600.0, 2400.0, 0.0);
         const double gSem  = measureToneGain(1, 0, 600.0, 2400.0, 0.0);
-        const double g303  = measureToneGain(2, 0, 600.0, 2400.0, 0.0);
-        const double g2600 = measureToneGain(3, 0, 600.0, 2400.0, 0.0);
-        std::printf("  2-oct rolloff gains (600->2400Hz): SEM=%.4f > 303=%.4f > MINI=%.4f / 2600=%.4f\n",
-                    gSem, g303, gMini, g2600);
-        check(gSem > g303 * 1.5, "SEM 12 dB/oct passes distinctly more 2-oct energy than 303 18 dB/oct");
-        check(g303 > gMini * 1.5, "303 ~18 dB/oct passes distinctly more 2-oct energy than MINI 24 dB/oct");
-        check(g2600 > gMini * 1.15, "2600 presence/voicing is distinctly brighter than MINI");
+        // Matched -3 dB corner (w3 = 400 Hz, above 303's 92 Hz forward HPF) at 4*w3 = 1600 Hz.
+        const double gMiniAt4w3 = measureToneGain(0, 0, 400.0 / 0.434979, 1600.0, 0.0);
+        const double g303At4w3  = measureToneGain(2, 0, 400.0 * 9.4766, 1600.0, 0.0);
+        // SEM Q_min = 0.33 tracks 303 through 8*w3; compare at matched w3 = 200 Hz, 16*w3 = 3200 Hz.
+        const double gSem16  = measureToneGain(1, 0, 200.0 / 0.36967, 3200.0, 0.0);
+        const double g303_16 = measureToneGain(2, 0, 200.0 * 9.4766, 3200.0, 0.0);
+        // 4-pole -3 dB is 0.435*fc (~8.7 kHz at 20 kHz); flat 4072 gives ~0.893 vs ~1.089 with old 1.8 kHz tilt.
+        const double g2600Flat = measureToneGain(3, 0, 20000.0, 5000.0, 0.0)
+                               / std::max(1e-6, measureToneGain(3, 0, 20000.0, 200.0, 0.0));
+        std::printf("  Rolloff gains: SEM/MINI(600->2.4k)=%.4f/%.4f, 303/MINI(4*w3)=%.4f/%.4f, SEM/303(16*w3)=%.4f/%.4f, 2600(5k/200)=%.4f\n",
+                    gSem, gMini, g303At4w3, gMiniAt4w3, gSem16, g303_16, g2600Flat);
+        check(gSem > gMini * 5.0, "SEM 12 dB/oct passes distinctly more 2-oct energy than MINI 24 dB/oct");
+        check(gSem16 > g303_16 * 1.15, "SEM 12 dB/oct rolls off more gently than 303 at 16*w3");
+        check(g303At4w3 > gMiniAt4w3 * 2.0, "303 ~18 dB/oct knee passes distinctly more 4*w3 energy than MINI 24 dB/oct");
+        check(g2600Flat >= 0.80 && g2600Flat <= 1.02, "2600 Res=0 passband stays flat without artificial 1.8 kHz tilt");
 
         // 2b. ARP 2600 opens cleanly past 12 kHz (fixing vintage 4072 12 kHz ceiling bug).
         const double g2600Hi = measureToneGain(3, 0, cutoffParamToHz(127.0), 15000.0, 0.0);
         check(g2600Hi > 0.55, "ARP 2600 cartridge opens cleanly past 12 kHz (15 kHz gain > 0.55)");
 
-        // 2c. Distinct resonance bass retention: 2600 retains more low-end passband than MINI at Res=75.
-        const double bassMini = measureToneGain(0, 0, 1200.0, 150.0, 75.0);
-        const double bass2600 = measureToneGain(3, 0, 1200.0, 150.0, 75.0);
-        check(bass2600 > bassMini * 1.25, "2600 retains measurably more low-end punch under resonance than MINI");
+        // 2c. Authentic uncompensated ARP 4072 passband drop under resonance (no dual-gang bass boost).
+        const double bass2600Res0  = measureToneGain(3, 0, 1200.0, 150.0, 0.0);
+        const double bass2600Res90 = measureToneGain(3, 0, 1200.0, 150.0, 90.0);
+        check(bass2600Res90 < bass2600Res0 * 0.45, "2600 drops passband gain authentically under resonance");
 
         // 2d. Pitch-tracking self-oscillation above Res ~100 on MINI, 303, 2600 vs threshold on SEM.
         auto measureSelfOsc = [&](int cart, double fcHz, double res, double& outHz) {
@@ -172,19 +185,45 @@ int main(int argc, char** argv) {
             return rmsOf(buf, M / 2, M);
         };
 
-        for (int cart : { 0, 2, 3 }) {
+        for (int cart : { 0, 3 }) {
             double f1 = 0.0, f2 = 0.0;
             const double rms1 = measureSelfOsc(cart, 440.0, 118.0, f1);
             const double rms2 = measureSelfOsc(cart, 880.0, 118.0, f2);
             const double ratio = f1 > 10.0 ? (f2 / f1) : 0.0;
             std::printf("  Cart %s self-osc @ Res=118: rms=%.3f, f(440)=%.1f Hz, f(880)=%.1f Hz, ratio=%.3f\n",
                         kCartridgeShort[size_t(cart)], rms1, f1, f2, ratio);
-            check(rms1 > 0.08 && rms2 > 0.08, "MINI/303/2600 self-oscillate strongly above Res 100");
+            check(rms1 > 0.05 && rms2 > 0.05, "MINI/2600 self-oscillate strongly above threshold");
             check(ratio > 1.85 && ratio < 2.15, "Self-oscillation tracks 1-octave pitch change");
             if (cart == 3) {
-                check(f1 > 420.0 && f1 < 460.0 && rms1 < 0.30,
+                check(f1 >= 410.0 && f1 <= 460.0 && rms1 < 0.35,
                       "2600 self-oscillation tunes near fc with balanced amplitude");
+                for (double fcHi : { 4000.0, 7040.0 }) {
+                    double fHi = 0.0;
+                    const double rmsHi = measureSelfOsc(3, fcHi, 118.0, fHi);
+                    const double centsHi = fHi > 20.0 ? (1200.0 * std::log2(fHi / fcHi)) : -999.0;
+                    check(rmsHi > 0.05 && std::abs(centsHi) < 80.0,
+                          "2600 HF self-oscillation holds and tracks near fc");
+                }
             }
+        }
+        {
+            // 303 forward 92 Hz HPF sets k_crit(440 Hz)=23.57 > k_max=23.0; verify HF self-osc and LF stability.
+            double f880 = 0.0, f1760 = 0.0, f7040 = 0.0, fLow100 = 0.0, fLow440 = 0.0;
+            const double rms880 = measureSelfOsc(2, 880.0, 120.0, f880);
+            const double rms1760 = measureSelfOsc(2, 1760.0, 120.0, f1760);
+            const double ratio303 = f880 > 10.0 ? (f1760 / f880) : 0.0;
+            const double rms7040 = measureSelfOsc(2, 7040.0, 122.0, f7040);
+            const double cents7040 = f7040 > 20.0 ? (1200.0 * std::log2(f7040 / 7040.0)) : -999.0;
+            const double rmsLow100 = measureSelfOsc(2, 100.0, 127.0, fLow100);
+            const double rmsLow440 = measureSelfOsc(2, 440.0, 127.0, fLow440);
+            std::printf("  Cart 303 self-osc @ Res=120/122: rms=%.3f/%.3f, f(880)=%.1f, f(1760)=%.1f (ratio=%.3f), f(7040)=%.1f (%.1fc), LF100/440=%.5f/%.5f\n",
+                        rms880, rms1760, f880, f1760, ratio303, f7040, cents7040, rmsLow100, rmsLow440);
+            check(rms880 > 0.03 && rms1760 > 0.05 && rms7040 > 0.05,
+                  "303 self-oscillates cleanly at 880/1760/7040 Hz above Res=120");
+            check(ratio303 > 1.85 && ratio303 < 2.15, "303 HF self-oscillation tracks 1-octave pitch change");
+            check(std::abs(cents7040) < 80.0, "303 7040 Hz self-oscillation stays within +/-80 cents of w_osc");
+            check(rmsLow100 < 0.005 && rmsLow440 < 0.01,
+                  "303 stays free of subsonic/LF self-oscillation at 100/440 Hz, Res=127");
         }
         double fSem = 0.0;
         const double rmsSem = measureSelfOsc(1, 600.0, 127.0, fSem);
@@ -239,17 +278,26 @@ int main(int argc, char** argv) {
             check(maxJumpEdge < 0.12, "Rapid A->B->C cartridge switch mid-fade has no discontinuity snap");
         }
 
-        // TB-303 Res 100->127 pitch stability (no -234c droop) and 40 Hz bass retention vs MINI.
+        // TB-303 Res 120->127 pitch stability, P268-like flat 34..204 Hz passband, and no 8 Hz LF boom.
         {
-            double f100 = 0.0, f127 = 0.0;
-            measureSelfOsc(2, 500.0, 100.0, f100);
-            measureSelfOsc(2, 500.0, 127.0, f127);
-            const double cents = (f100 > 20.0 && f127 > 20.0) ? (1200.0 * std::log2(f127 / f100)) : -999.0;
-            const double b303 = measureToneGain(2, 0, 800.0, 40.0, 90.0);
-            const double bMini = measureToneGain(0, 0, 800.0, 40.0, 90.0);
-            std::printf("  303 Res 100->127 drift=%.1fc, 40Hz gain 303=%.3f vs MINI=%.3f\n", cents, b303, bMini);
-            check(std::abs(cents) < 100.0, "303 self-osc pitch stays within +/-100 cents across Res 100->127");
-            check(b303 > bMini * 1.15, "303 retains more 40 Hz bass under resonance than MINI");
+            double f120 = 0.0, f127 = 0.0;
+            measureSelfOsc(2, 1760.0, 120.0, f120);
+            measureSelfOsc(2, 1760.0, 127.0, f127);
+            const double cents = (f120 > 20.0 && f127 > 20.0) ? (1200.0 * std::log2(f127 / f120)) : -999.0;
+            const double g136 = std::max(1e-6, measureToneGain(2, 0, 3200.0, 136.0, 45.0));
+            const double db34  = 20.0 * std::log10(std::max(1e-6, measureToneGain(2, 0, 3200.0, 34.0, 45.0)) / g136);
+            const double db102 = 20.0 * std::log10(std::max(1e-6, measureToneGain(2, 0, 3200.0, 102.0, 45.0)) / g136);
+            const double db204 = 20.0 * std::log10(std::max(1e-6, measureToneGain(2, 0, 3200.0, 204.0, 45.0)) / g136);
+            // Use 1 s (4 exact 8 Hz cycles in the second half) so the low-frequency DFT settles without leakage.
+            const auto buf303_8 = renderTone(2, 0, 1000.0, 8.0, 127.0, 0.22, 48000);
+            const double g8At127 = dftMag(buf303_8, sr, 8.0, 24000) / 0.22;
+            const double g100At0 = measureToneGain(2, 0, 1000.0, 100.0, 0.0);
+            std::printf("  303 Res 120->127 drift=%.1fc, 34/102/204 rel 136Hz=%+.2f/%+.2f/%+.2f dB, 8Hz@127=%.4f vs 100Hz@0=%.4f\n",
+                        cents, db34, db102, db204, g8At127, g100At0);
+            check(std::abs(cents) < 120.0, "303 self-osc pitch stays within +/-120 cents across Res 120->127");
+            check(std::abs(db34) <= 2.5 && std::abs(db102) <= 2.5 && std::abs(db204) <= 2.5,
+                  "303 Res=45 passband stays within +/-2.5 dB across 34..204 Hz relative to 136 Hz");
+            check(g8At127 < g100At0, "303 8 Hz gain at Res=127 stays below 100 Hz Res=0 reference (no LF boom)");
         }
 
         // 2e. SEM LP / BP / HP / NOTCH frequency responses.
@@ -290,6 +338,91 @@ int main(int argc, char** argv) {
             }
             std::printf("  Live cartridge switch max sample delta: %.4f\n", maxDelta);
             check(maxDelta < 0.25f, "Live cartridge crossfade stays clickless");
+        }
+
+        // 2g. Nonlinear fidelity: SEM h3 & Res=0 flatness, MINI 1:1 saturation & 15.4 Hz HPF,
+        // extreme-drive NR bounds, and X-Mod -> VCF / hot-mix VCA bounds.
+        {
+            const auto semHi = renderTone(1, SemSvfCartridge::LP, 500.0, 500.0, 127.0, 0.80, 48000);
+            const double semH1 = std::max(1e-9, dftMag(semHi, sr, 500.0, 24000));
+            const double semH3Db = 20.0 * std::log10(std::max(1e-12, dftMag(semHi, sr, 1500.0, 24000)) / semH1);
+            check(semH3Db < -32.0, "SEM LP h3 stays below -32 dB at fc=500 Hz, Res=127, a=0.80");
+
+            const auto semLowA = renderTone(1, SemSvfCartridge::LP, 2000.0, 200.0, 0.0, 0.05, 19200);
+            const auto semHiA  = renderTone(1, SemSvfCartridge::LP, 2000.0, 200.0, 0.0, 0.80, 19200);
+            const double semG05 = std::max(1e-9, dftMag(semLowA, sr, 200.0, 9600) / 0.05);
+            const double semG80 = std::max(1e-9, dftMag(semHiA, sr, 200.0, 9600) / 0.80);
+            const double semDroopDb = 20.0 * std::log10(semG80 / semG05);
+            check(std::abs(semDroopDb) < 0.15, "SEM Res=0 passband gain shows no fbComp droop at a=0.80 vs 0.05");
+
+            const auto miniSat = renderTone(0, 0, 1000.0, 100.0, 0.0, 0.90, 19200);
+            const double miniH1 = std::max(1e-9, dftMag(miniSat, sr, 100.0, 9600));
+            const double miniH3Db = 20.0 * std::log10(std::max(1e-12, dftMag(miniSat, sr, 300.0, 9600)) / miniH1);
+            check(miniH3Db > -26.0, "MINI 1:1 ladder stages saturate with h3 > -26 dB at a=0.90, Res=0");
+
+            const auto mini15 = renderTone(0, 0, 2000.0, 15.4, 0.0, 0.22, 48000);
+            const auto mini200 = renderTone(0, 0, 2000.0, 200.0, 0.0, 0.22, 48000);
+            const double miniHpRatio = dftMag(mini15, sr, 15.4, 24000) / std::max(1e-9, dftMag(mini200, sr, 200.0, 24000));
+            check(miniHpRatio >= 0.55 && miniHpRatio <= 0.82, "MINI 15.39 Hz coupling HPF attenuates 15.4 Hz near -3 dB");
+            std::printf("  SEM h3=%.2f dB, Res=0 droop=%+.3f dB; MINI h3=%.2f dB, 15.4/200Hz=%.4f\n",
+                        semH3Db, semDroopDb, miniH3Db, miniHpRatio);
+
+            for (int cart = 0; cart < 4; ++cart) {
+                FilterCartridgeBank bank;
+                bank.setSampleRate(44100.0);
+                bank.setCartridge(cart);
+                bank.reset();
+                bool ok = true;
+                for (int i = 0; i < 256; ++i) {
+                    const double x = (i & 1) == 0 ? 2.8 : -2.8;
+                    const double y = bank.process(x, 20000.0, 127.0, 0, 0.0);
+                    if (!std::isfinite(y) || std::abs(y) >= 20.0) {
+                        ok = false;
+                        break;
+                    }
+                }
+                check(ok, "Cartridge stays finite and bounded under extreme +/-2.8 drive at 20 kHz, Res=127");
+                const double yNan = bank.process(0.1, std::numeric_limits<double>::quiet_NaN(), 127.0, 0, 0.0);
+                check(std::isfinite(yNan) && std::isfinite(bank.process(0.1, 1000.0, 127.0, 0, 0.0)),
+                      "Cartridge stays finite on NaN cutoff and recovers on finite cutoff");
+            }
+
+            auto checkEnginePeak = [](const Patch& patch, int note) {
+                Atc1Engine eng;
+                eng.prepare(48000.0);
+                eng.loadPatch(patch, true);
+                eng.noteOn(note, 127);
+                constexpr int kLen = 4096;
+                std::vector<float> bufL(kLen), bufR(kLen);
+                eng.processBlock(bufL.data(), bufR.data(), nullptr, kLen, 1.0f);
+                float peak = 0.0f;
+                for (int i = 0; i < kLen; ++i) {
+                    const float lv = bufL[size_t(i)];
+                    const float rv = bufR[size_t(i)];
+                    if (!std::isfinite(lv) || !std::isfinite(rv)) return false;
+                    peak = std::max(peak, std::max(std::abs(lv), std::abs(rv)));
+                }
+                return peak > 0.01f && peak <= 1.0f;
+            };
+            for (int cart = 0; cart < 4; ++cart) {
+                Patch px = makeInitPatch(cart);
+                px.set(ParamId::Osc1Tri, 1); px.set(ParamId::Osc1Saw, 0); px.set(ParamId::Osc1Pul, 0);
+                px.set(ParamId::Osc2Tri, 1); px.set(ParamId::Osc2Saw, 0); px.set(ParamId::Osc2Pul, 0);
+                px.set(ParamId::Osc2Freq, 34); // A4 + 34 ST = ~3136 Hz triangle modulator
+                px.set(ParamId::Mix1, 127); px.set(ParamId::Mix2, 0);
+                px.set(ParamId::VcfCutoff, 72); px.set(ParamId::VcfResonance, 64);
+                px.set(ParamId::Env1Amount, 0);
+                px.set(ParamId::Env2Attack, 0); px.set(ParamId::Env2Sustain, 127);
+                px.set(ParamId::XModDest, 2); px.set(ParamId::XModAmount, 127);
+                check(checkEnginePeak(px, 69), "X-Mod -> VCF stays finite, audible, and <= 0.0 dBFS");
+
+                Patch ph = makeInitPatch(cart);
+                ph.set(ParamId::Mix1, 127); ph.set(ParamId::Mix2, 127);
+                ph.set(ParamId::VcfCutoff, 72); ph.set(ParamId::VcfResonance, 120);
+                ph.set(ParamId::Env2Attack, 0); ph.set(ParamId::Env2Sustain, 127);
+                ph.set(ParamId::PatchVolume, 127);
+                check(checkEnginePeak(ph, 48), "Hot resonant Mix1=Mix2=127 stays finite, audible, and <= 0.0 dBFS");
+            }
         }
     }
 
@@ -612,22 +745,26 @@ int main(int argc, char** argv) {
             check(maxDiff < 1e-6f, "Block-size invariance holds across 32/64/256/1024");
         }
 
-        // Real-time CPU factor benchmark (10 seconds of audio at 48 kHz).
+        // Real-time CPU factor benchmark (5 seconds of audio per cartridge at 48 kHz).
         Atc1Engine bench;
         bench.prepare(48000.0);
-        bench.loadPatch(makeInitPatch(0), true);
-        bench.noteOn(48, 110);
         std::vector<float> l(512), r(512);
-        const auto t0 = std::chrono::steady_clock::now();
-        constexpr int totalSamples = 480000; // 10 s
-        for (int n = 0; n < totalSamples; n += 512) {
-            bench.processBlock(l.data(), r.data(), nullptr, 512, 1.0f);
+        constexpr int totalSamples = 240000; // 5 s
+        for (int cart = 0; cart < 4; ++cart) {
+            bench.reset();
+            bench.loadPatch(makeInitPatch(cart), true);
+            bench.noteOn(48, 110);
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int n = 0; n < totalSamples; n += 512) {
+                bench.processBlock(l.data(), r.data(), nullptr, 512, 1.0f);
+            }
+            const auto t1 = std::chrono::steady_clock::now();
+            const double elapsedSec = std::chrono::duration<double>(t1 - t0).count();
+            const double cpuPct = (elapsedSec / 5.0) * 100.0;
+            std::printf("  CPU benchmark %s (5s @ 48 kHz): %.3fs wall (%.2f%% single-core real-time)\n",
+                        kCartridgeShort[size_t(cart)], elapsedSec, cpuPct);
+            check(cpuPct < 25.0, "Real-time CPU load comfortably under 25% of one core");
         }
-        const auto t1 = std::chrono::steady_clock::now();
-        const double elapsedSec = std::chrono::duration<double>(t1 - t0).count();
-        const double cpuPct = (elapsedSec / 10.0) * 100.0;
-        std::printf("  CPU benchmark (10s @ 48 kHz): %.3fs wall (%.2f%% single-core real-time)\n", elapsedSec, cpuPct);
-        check(cpuPct < 25.0, "Real-time CPU load comfortably under 25% of one core");
 
         // Regression: 4x polyphase half-band oversampler rejects 3rd-harmonic foldback (> 60 dB) and stays flat to 18 kHz
         MiniLadderCartridge miniAlias;

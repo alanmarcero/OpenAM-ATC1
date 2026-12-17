@@ -141,6 +141,8 @@ void Atc1Engine::prepare(double sampleRate) {
     cutSmoothCoeff_ = 1.0 - std::exp(-1.0 / (0.0052 * sampleRate_));
     glideLagAlpha_ = 1.0 - std::exp(-1.0 / (0.0057 * sampleRate_));
     driftAlpha_ = 1.0 - std::exp(-1.0 / (0.40 * sampleRate_));
+    // estimate: TB-303 CC 119 leaky-capacitor "wow" decay time constant (180 ms).
+    accentWowAlpha_ = 1.0 - std::exp(-1.0 / (0.18 * sampleRate_));
     outHpCoeff_ = std::exp(-2.0 * kPi * 4.7 / sampleRate_);
     reset();
 }
@@ -162,6 +164,7 @@ void Atc1Engine::reset() {
     env1_.reset();
     env2_.reset();
     env3_.reset();
+    accentWow_ = 0.0;
     lfo1_.reset(0x51A7C1u);
     lfo2_.reset(0xA7C151u);
     osc1Phase_ = 0.0;
@@ -215,6 +218,7 @@ void Atc1Engine::panic() {
     env1_.reset();
     env2_.reset();
     env3_.reset();
+    accentWow_ = 0.0;
     filters_.reset();
     outHpX1_ = outHpY1_ = outHpX2_ = outHpY2_ = 0.0;
     updateHeldMasks();
@@ -235,6 +239,7 @@ void Atc1Engine::loadPatch(const Patch& patch, bool resetEnvelopes) {
         env1_.reset();
         env2_.reset();
         env3_.reset();
+        accentWow_ = 0.0;
     }
 }
 
@@ -563,11 +568,32 @@ double Atc1Engine::processOneSample(double extSample) {
         return (1.0 - sens) + sens * vel01;
     };
 
+    const int activeCart = params_[static_cast<size_t>(ParamId::CartridgeType)];
+    const double accent01 = (activeCart == 2)
+        ? (double(params_[static_cast<size_t>(ParamId::Accent303)]) / 127.0)
+        : 0.0;
+    const int rawE1Dec = params_[static_cast<size_t>(ParamId::Env1Decay)];
+    // estimate: TB-303 accent clamps VCF decay toward ~200 ms (ExpAdsr LUT: 35->180 ms, 42->230 ms).
+    const int targetCap = std::min(rawE1Dec, 36);
+    const int e1Dec = (accent01 > 0.0)
+        ? (rawE1Dec - static_cast<int>(std::lround(double(rawE1Dec - targetCap) * accent01)))
+        : rawE1Dec;
+
     const double e1Raw = env1_.process(
         params_[static_cast<size_t>(ParamId::Env1Attack)],
-        params_[static_cast<size_t>(ParamId::Env1Decay)],
+        e1Dec,
         params_[static_cast<size_t>(ParamId::Env1Sustain)],
         params_[static_cast<size_t>(ParamId::Env1Release)]);
+    if (accent01 > 0.0) {
+        // estimate: resonance-scaled leaky RC "wow" accumulator (6x faster charge than decay).
+        const double res01 = std::clamp(resSmooth_, 0.0, 127.0) * (1.0 / 127.0);
+        const double wowDrive = e1Raw * accent01 * (0.35 + 0.65 * res01);
+        const double wowAlpha = (wowDrive > accentWow_) ? (accentWowAlpha_ * 6.0) : accentWowAlpha_;
+        accentWow_ = flushDenorm(accentWow_ + std::min(1.0, wowAlpha) * (wowDrive - accentWow_));
+    }
+    if (accent01 <= 0.0) {
+        accentWow_ = 0.0;
+    }
     const double e2Raw = env2_.process(
         params_[static_cast<size_t>(ParamId::Env2Attack)],
         params_[static_cast<size_t>(ParamId::Env2Decay)],
@@ -697,7 +723,7 @@ double Atc1Engine::processOneSample(double extSample) {
                               + mwO1F + e3O1F + lfoO1F + drift1_;
     const double osc1Pw = pwParamToDuty(double(params_[static_cast<size_t>(ParamId::Osc1Pw)]) + mwO1Pw + e3O1Pw + lfoO1Pw);
 
-    const int vcoSub = ((xmodToOsc || xmodToVcf) && xmodAmt > 1e-6 && sampleRate_ <= 80000.0) ? 2 : 1;
+    const int vcoSub = (xmodToOsc && xmodAmt > 1e-6 && sampleRate_ <= 80000.0) ? 2 : 1;
     const double vcoSr = sampleRate_ * double(vcoSub);
     const double osc2Inc = osc2HzBase / vcoSr;
     double osc1Out = 0.0;
@@ -781,43 +807,54 @@ double Atc1Engine::processOneSample(double extSample) {
     const double gExt = extInSmooth_ / 127.0;
 
     const double mixRaw = (osc1Out * g1 + osc2Out * g2 + whiteNoise * gN * 0.72) * 0.34 + extSample * gExt * 1.35;
-    // estimate: warm asymmetric OTA mixer saturation past Mix > 100.
-    const double mixSat = fastTanh(mixRaw * 1.05 + 0.02) - 0.0199973;
 
     // 9. Switchable 4-Cartridge VCF + Keytrack (includes octSemi) + ENV 1 + Bend VCF + X-Mod VCF + 303 Accent.
-    const int activeCart = params_[static_cast<size_t>(ParamId::CartridgeType)];
-    const double accent01 = (activeCart == 2)
-        ? (double(params_[static_cast<size_t>(ParamId::Accent303)]) / 127.0)
-        : 0.0;
-
     const double keyTrackNorm = double(params_[static_cast<size_t>(ParamId::VcfKeytrack)]) / 127.0;
     const double keyTrackUnits = (pitchVcf + octSemi - 48.0) * ((127.0 / 10.66) / 12.0) * keyTrackNorm;
     const double env1Units = env1Mod * (92.0 + accent01 * 38.0);
     const double bendVcfUnits = pitchBendSmooth_ * double(params_[static_cast<size_t>(ParamId::BendVcfAmount)]) * 0.60;
-    const double xmodVcfUnits = xmodToVcf ? (osc2Out * xmodAmt * 64.0) : 0.0;
-    const double accentCutBoost = accent01 * 24.0;
+    // estimate: 303 accent base cutoff lift plus leaky-capacitor "wow" accumulation.
+    const double accentCutBoost = accent01 * 18.0 + accentWow_ * 14.0;
 
-    const double totalCutoffParam = cutSmooth_ + keyTrackUnits + env1Units + bendVcfUnits
-                                  + mwVcf + lfoVcf + xmodVcfUnits + accentCutBoost;
-    const double cutoffHz = cutoffParamToHz(totalCutoffParam);
-    lastCutoffHz_ = cutoffHz;
+    const double baseCutoffParam = cutSmooth_ + keyTrackUnits + env1Units + bendVcfUnits
+                                 + mwVcf + lfoVcf + accentCutBoost;
+    const bool hasXmodVcf = xmodToVcf && xmodAmt > 1e-6;
+    const double xmodVcfScale = hasXmodVcf ? (xmodAmt * 64.0) : 0.0;
+    const double baseCutoffHz = hasXmodVcf ? 0.0 : cutoffParamToHz(baseCutoffParam);
+    lastCutoffHz_ = hasXmodVcf
+        ? cutoffParamToHz(baseCutoffParam + osc2Out * xmodVcfScale)
+        : baseCutoffHz;
 
     const double resEff = std::clamp(resSmooth_ + mwRes + e3Res + lfoRes, 0.0, 127.0);
 
-    const double filtered = filters_.process(
-        mixSat, cutoffHz, resEff,
-        params_[static_cast<size_t>(ParamId::SemFilterMode)],
-        accent01);
-
-    // 10. LM13600N OTA VCA + EXT IN GATE Hold + shared 2nd-order ~4.7 Hz AC-coupling HPF.
+    // 10. Oversampled mixer drive, VCF, and LM13600N OTA VCA + shared 2nd-order ~4.7 Hz AC-coupling HPF.
     const double vcaGate = std::max(env2Amp, extThruSmooth_);
     const double patchVol = volSmooth_ / 127.0;
     const double vcaLfo = std::clamp(1.0 + lfoVol, 0.0, 1.5);
     const double accentVcaBoost = 1.0 + accent01 * 0.45 * e2Raw;
+    const double vcaGain = vcaGate * patchVol * vcaLfo * accentVcaBoost * 0.78;
+    const int semMode = params_[static_cast<size_t>(ParamId::SemFilterMode)];
+
+    // estimate: raised-headroom asymmetric OTA mixer saturation so Mix > 100 drives filter cores directly.
+    const auto preFn = [](double xs) noexcept {
+        constexpr double kMixHr = 2.8;
+        constexpr double kMixBias = 0.015;
+        constexpr double kMixBiasTanh = 0.0149988751; // tanh(0.015)
+        return kMixHr * (fastTanh(xs * (1.05 / kMixHr) + kMixBias) - kMixBiasTanh);
+    };
+    const auto cutoffFn = [hasXmodVcf, baseCutoffHz, baseCutoffParam, xmodVcfScale](double xmodS) noexcept {
+        return hasXmodVcf ? cutoffParamToHz(baseCutoffParam + xmodS * xmodVcfScale) : baseCutoffHz;
+    };
     // estimate: LM13600N OTA differential-input soft saturation + strict <= 0.0 dBFS safety ceiling.
-    const double vcaIn = 1.35 * fastTanh(filtered * (1.0 / 1.35));
-    const double vcaOut = vcaIn * vcaGate * patchVol * vcaLfo * accentVcaBoost * 0.78;
-    const double clipped = (vcaOut == 0.0) ? 0.0 : (0.94 * fastTanh(vcaOut * (1.0 / 0.94)));
+    const auto postFn = [vcaGain](double yf) noexcept {
+        const double vcaIn = 1.35 * fastTanh(yf * (1.0 / 1.35));
+        const double vcaOut = vcaIn * vcaGain;
+        return (vcaOut == 0.0) ? 0.0 : (0.94 * fastTanh(vcaOut * (1.0 / 0.94)));
+    };
+
+    const double clipped = filters_.processOversampled(
+        mixRaw, osc2Out, hasXmodVcf, resEff, semMode, accent01,
+        preFn, cutoffFn, postFn);
     outHpY1_ = flushDenorm(clipped - outHpX1_ + outHpCoeff_ * outHpY1_);
     outHpX1_ = clipped;
     outHpY2_ = flushDenorm(outHpY1_ - outHpX2_ + outHpCoeff_ * outHpY2_);

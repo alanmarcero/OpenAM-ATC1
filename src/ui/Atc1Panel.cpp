@@ -556,7 +556,7 @@ void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
     drawSpecPlate({ 86.0f, kCartY + 96.0f, 260.0f, 32.0f },
                   "24 dB/OCT LADDER  //  SELF-OSC > 100", cartridgeAccent(0));
     drawSpecPlate({ 1094.0f, kCartY + 96.0f, 260.0f, 32.0f },
-                  kTrademarkFree ? "24 dB/OCT OTA  //  OPEN > 20 kHz" : "24 dB/OCT 4075  //  OPEN > 20 kHz",
+                  kTrademarkFree ? "24 dB/OCT 4-POLE  //  OPEN > 20 kHz" : "24 dB/OCT 4072  //  OPEN > 20 kHz",
                   cartridgeAccent(3));
 
     // =========================================================================

@@ -223,7 +223,7 @@ const char* selectorMedallionBottom() {
 
 const char* cartridgeBadgeTitle(int cartIndex) {
     static constexpr const char* kAuth[4] = { "TYPE: MINI", "TYPE: S.E.M.", "TYPE: 303", "TYPE: 2600" };
-    static constexpr const char* kFree[4] = { "24dB LADDER", "12dB SVF", "18dB DIODE", "24dB OTA" };
+    static constexpr const char* kFree[4] = { "24dB LADDER", "12dB SVF", "24dB DIODE", "24dB 4-POLE" };
     const int i = std::clamp(cartIndex, 0, 3);
     return kTrademarkFree ? kFree[i] : kAuth[i];
 }
@@ -232,14 +232,14 @@ const char* cartridgeBadgeSub(int cartIndex) {
     static constexpr const char* kAuth[4] = {
         "24 dB TRANSISTOR LADDER",
         "12 dB STATE VARIABLE",
-        "18 dB DIODE + ACCENT",
-        "24 dB 4075 RESONATOR"
+        "24 dB DIODE + ACCENT",
+        "24 dB 4072 RESONATOR"
     };
     static constexpr const char* kFree[4] = {
         "24 dB TRANSISTOR LADDER",
         "12 dB STATE VARIABLE",
-        "18 dB DIODE + ACCENT",
-        "24 dB OTA RESONATOR"
+        "24 dB DIODE + ACCENT",
+        "24 dB 4-POLE RESONATOR"
     };
     const int i = std::clamp(cartIndex, 0, 3);
     return kTrademarkFree ? kFree[i] : kAuth[i];

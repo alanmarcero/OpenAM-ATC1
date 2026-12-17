@@ -25,8 +25,8 @@ constexpr const char* kBankDisplayNamesAuth[OpenAMAtc1Processor::kTotalBanks] = 
 constexpr const char* kBankDisplayNamesFree[OpenAMAtc1Processor::kTotalBanks] = {
     "Bank 1: 24dB Ladder (001-128)",
     "Bank 2: 12dB SVF (129-256)",
-    "Bank 3: 18dB Diode (257-384)",
-    "Bank 4: 24dB OTA (385-512)",
+    "Bank 3: 24dB Diode (257-384)",
+    "Bank 4: 24dB 4-Pole (385-512)",
     "User Bank"
 };
 

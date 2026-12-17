@@ -323,6 +323,8 @@ private:
     ExpAdsr env1_;
     ExpAdsr env2_;
     ExpAdsr env3_;
+    double accentWow_ = 0.0;      // TB-303 CC 119 leaky-capacitor "wow" accumulator state
+    double accentWowAlpha_ = 0.0; // tau = 180 ms decay coefficient
     Atc1Lfo lfo1_;
     Atc1Lfo lfo2_;
 

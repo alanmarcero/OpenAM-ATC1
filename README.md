@@ -11,10 +11,10 @@
 ## Highlights
 
 - **4 Switchable Circuit-Modeled Filter Cartridges** (clickless `<= 5 ms` live crossfade, 2x/4x oversampled ZDF/TPT nonlinear models):
-  - **`MINI` (Slot A):** 24 dB/oct Minimoog transistor ladder (Moog 904A / Source topology) with classic resonance-dependent bass loss, asymmetric thermal saturation, and pitch-tracking pure sine self-oscillation above Resonance ~100.
+  - **`MINI` (Slot A):** 24 dB/oct Minimoog Model D transistor ladder (2001 ATC-1 PCB uses 3 discrete TO-92 pairs + a `CA3046`-style array for top/bottom pairs) with `1:1` `2*V_T` stages, in-loop `15.39 Hz` `C5/C1` HPF and `4*V_T` Darlington output stage, classic resonance-dependent bass loss, and pitch-tracking pure sine self-oscillation near Resonance ~100.
   - **`S.E.M.` (Slot B):** 12 dB/oct Oberheim SEM OTA state-variable filter sitting cleanly at the threshold of self-oscillation. Defaults to **Low-Pass (`LP`)** with switchable **`LP / BP / HP / NOTCH`** (the 1996 external cartridge had a physical LP/HP switch; ATC-X exposed LP/BP).
-  - **`303` (Slot C):** ~18 dB/oct Roland TB-303 unbuffered 4-stage diode ladder (`G0=2, k_osc=17.0`, Tim Stinchcombe `diode2` 2-pole `92/15.5 Hz` feedback-path HPF + `120 Hz` LF compensation) with pitch-tracking self-oscillation above ~100 and **`CC 119` 303 Accent Macro** (documented in the 1996 manual p. 16, default `0`).
-  - **`2600` (Slot D):** 24 dB/oct ARP 2600 (`4072`/`4075` 4-pole differential OTA integrator lineage) with firmer diode feedback clipping, tighter mid-high presence and passband retention than `MINI`, vintage 4072 12 kHz ceiling bug corrected (opens cleanly past 20 kHz), and pitch-tracking self-oscillation above ~100.
+  - **`303` (Slot C):** 24 dB/oct (~18 dB/oct knee) Roland TB-303 unbuffered 4-pole diode ladder (`alpha_1 = 11/6`, `k_osc = 17.019`, differential-rung `2*V_T` stages, forward in-loop `92.0 Hz` HPF + `Q21` `tanh` + `3.18 Hz` HPF, and full Tim Stinchcombe `diode2` feedback coupling) with HF-only pitch-tracking self-oscillation above Resonance ~116 and **`CC 119` 303 Accent Macro** (decay clamp toward ~200 ms + resonance-scaled "wow" accumulation; documented in the 1996 manual p. 16, default `0`).
+  - **`2600` (Slot D):** 24 dB/oct ARP `4072` filter (`LM3900N` quad Norton amps + 6 matched `2N5087` PNP pairs + `LM1458` `Z2B`; `4075` was SE's acknowledged misnomer) with `Q9/Q10` input limiting, `Z2B` soft-rail clipping, shared-`Q17` common-mode modulation, `R2/R7/R12/R17 = 4.7K -> 2.2K` 12 kHz ceiling fix (opens cleanly past 20 kHz), and pitch-tracking self-oscillation above Resonance ~113.
 - **Strict ATC-1 Voice Architecture** (honoring ATC-1 vs. ATC-X/SE-1X boundaries):
   - Two discrete analog VCOs (`OSC 1` & `OSC 2`) with simultaneously mixable Triangle, Sawtooth, and Variable-Width Pulse/Square (`PW 60 = 50%`), OSC 2 Fine Tune, Hard Sync, Free Run, and 3-state audio-rate **X-Mod (`OSC` / `VCF` / `O-F`)**.
   - Discrete analog mixer (`MIX 1`, `MIX 2`, White Noise, `EXT IN` sidechain/audio input + DAW-friendly `EXT IN GATE` hold toggle).
@@ -45,12 +45,12 @@ OpenAM-ATC1 tags every synthesis model and SysEx mapping honestly by evidence ti
 
 ### Documented (Manual Specifications & Primary Vintage Schematics)
 - Envelope time span (`1 ms – 15 s`), LFO rate span (`0.1 – 50 Hz`), LFO 2 8-division MIDI Clock Sync table (PPQ + `0xF8`), PW `10–90%` (`60 = 50%` square wave), constant-rate Glide + `5.7 ms` baseline lag, Auto-Glide overriding standard Glide whenever interval != 0, dual-target `BEND PAGE` (`OSC` 0–12 ST + `VCF`), 14 ENV 3 targets, 12 LFO targets, 16 Mod Wheel/Aftertouch targets, and front-panel multi-press cycles (`DYN -> EA1/EA2/EA3`, `DECAY/REL`, `Hold EXIT/BANK` bank jump, `Hold SAVE + EXIT/BANK` bank dump).
-- Primary circuit/datasheet grounding: discrete matched TO-92 `MINI` transistor ladder, Roland TB-303 unbuffered diode ladder (`G0=2, k_osc=17.0`) + Tim Stinchcombe `diode2` `92/15.5 Hz` feedback HPF, Oberheim SEM-1A `CA3080` + silicon diode feedback limiting, ARP `4072`/`4075` differential OTA integrator with 12 kHz ceiling fix, and `LM13600N` OTA mixer/VCA stages.
+- Primary circuit/datasheet grounding: Minimoog Model D `MINI` transistor ladder (2001 ATC-1 PCB: 3 discrete TO-92 pairs + `CA3046`-style array, `15.39 Hz` `C5/C1` HPF, `4*V_T` Darlington stage), Roland TB-303 unbuffered 4-pole diode ladder (`alpha_1 = 11/6`, `k_osc = 17.019`, confirmed `C25/C27`) + full Tim Stinchcombe `diode2` forward/feedback coupling, Oberheim SEM-1A + OB-X hybrid `CA3080` + additive `D11/D12` `1N4148` diode branch + `14.70 Hz` `C22` HPF, ARP `4072` `LM3900N` / `2N5087` PNP diff-pair cascade (`Q9/Q10`, `Z2B`, `Q17`, `4.7K -> 2.2K` 12 kHz ceiling fix), and `LM13600N` OTA mixer/VCA stages.
 
 ### Estimated (Tagged `// estimate:` in Code — Awaiting Physical ATC-1 Bench Measurement)
-Because Studio Electronics' proprietary ATC-1 cartridge and analog board schematics are unpublished, 14 hardware-specific trim constants are marked `// estimate:` in source (and unmeasured curve segments of `ExpAdsr`, `Atc1Lfo`, `GlideTime`, and LFO `Noise` are temporarily shaped using our calibrated SH-01A clone `OpenAM-01` until physical ATC-1 OS 2.3 bench captures are recorded):
-- `dsp/Atc1Filters.h` (9): `MINI` intermediate resonance taper (`0.72`) and discrete pair mismatch/headroom (`2.4`); `SEM` feedback damping floor/exponent (`0.145`/`0.78`) and internal OTA headroom scaling (`1.65`); `303` resonance taper + `CC 119` Accent bite and diode soft clipping; `2600` `1.8 kHz` presence tilt, `4072`/`4075` resonance curve (`0.74`), and OTA/diode clipping drive.
-- `dsp/Atc1Engine.cpp` (5): `LM13600N` OTA mixer gain curve, deterministic random-walk analog thermal drift (`+/-0.4` cent), `OSC 2 Fine Tune` span (`+/-1.5` semitones), pre-filter asymmetric mixer saturation past `100/127`, and `LM13600N` OTA VCA shaping + `0.94 * tanh` ceiling calibration.
+Because Studio Electronics' proprietary ATC-1 cartridge and analog board schematics are unpublished, 19 hardware-specific trim constants are marked `// estimate:` in source (and unmeasured curve segments of `ExpAdsr`, `Atc1Lfo`, `GlideTime`, and LFO `Noise` are temporarily shaped using our calibrated SH-01A clone `OpenAM-01` until physical ATC-1 OS 2.3 bench captures are recorded):
+- `dsp/Atc1Filters.h` (10): `MINI` resonance taper (`0.72` / `4.92`) and `R24/R20` Darlington DC offset (`0.12`); `SEM` damping floor/exponent (`0.08` / `0.78`) and `1.22x` `OB-X` input scaling; `303` `1:1` `w_osc` cutoff offset (pending `VR16` capture), resonance taper (`1.45` / `23.0`) + `CC 119` resonant bite, Block 5 retention, and input scaling; `2600` `4072` resonance curve (`1.45` / `4.40`) and input scaling.
+- `dsp/Atc1Engine.cpp` (9): `LM13600N` OTA mixer gain curve, `CC 119` `303` Accent decay clamp / leaky-capacitor "wow" RC timing (decay, charge) and cutoff lift (4), deterministic random-walk analog thermal drift (`+/-0.4` cent), `OSC 2 Fine Tune` span (`+/-1.5` semitones), oversampled pre-filter asymmetric mixer saturation (headroom `2.8`), and oversampled `LM13600N` OTA VCA shaping + `0.94 * tanh` ceiling calibration.
 - `sysex/Atc1Sysex.cpp`: `byte[44]` bits `2..5` (LFO 2 clock-sync encoding) remain inferred and preserved verbatim when unedited (legacy EEPROM clusters decode as `Free`); static factory EEPROM padding bytes (`59..62`) and trailing byte `63` are preserved bit-for-bit on round-trip.
 
 ---
@@ -91,7 +91,7 @@ ctest --test-dir build --output-on-failure
 ```
 
 ### Optional Trademark-Free Build
-To replace hardware wordmarks and filter model names with neutral circuit badges (`OpenAM-ATC1`, `24dB LADDER`, `12dB SVF`, `18dB DIODE`, `24dB OTA`):
+To replace hardware wordmarks and filter model names with neutral circuit badges (`OpenAM-ATC1`, `24dB LADDER`, `12dB SVF`, `24dB DIODE`, `24dB 4-POLE`):
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DOPENAM_ATC1_TRADEMARK_FREE=ON
 ```

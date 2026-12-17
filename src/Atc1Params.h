@@ -205,12 +205,12 @@ inline constexpr const char* kGroupNames[static_cast<size_t>(GroupId::Count)] = 
 };
 
 inline constexpr const char* kCartridgeShort[4] = { "MINI", "SEM", "303", "2600" };
-inline constexpr const char* kCartridgeNeutral[4] = { "24dB", "SVF", "DIOD", "OTA4" };
+inline constexpr const char* kCartridgeNeutral[4] = { "24dB", "SVF", "DIOD", "4P24" };
 inline constexpr const char* kCartridgeLong[4] = {
-    "MINI (24 dB Ladder)", "S.E.M. (12 dB SVF)", "303 (18 dB Diode)", "2600 (24 dB 4075)"
+    "MINI (24 dB Ladder)", "S.E.M. (12 dB SVF)", "303 (24 dB Diode)", "2600 (24 dB 4072)"
 };
 inline constexpr const char* kCartridgeNeutralLong[4] = {
-    "24dB Ladder", "12dB SVF", "18dB Diode", "24dB OTA"
+    "24dB Ladder", "12dB SVF", "24dB Diode", "24dB 4-Pole"
 };
 
 inline const char* cartridgeShortLabel(int idx) {
@@ -225,7 +225,13 @@ inline const char* cartridgeLongLabel(int idx) {
 
 inline constexpr const char* kSemModeShort[4] = { "LP", "BP", "HP", "NTC" };
 inline constexpr const char* kSemModeLed[4] = { "LP", "bP", "HP", "ntc" };
-inline constexpr const char* kSemModeLong[4] = { "Low Pass (Stock)", "Band Pass (Mod)", "High Pass (Mod)", "Notch (Mod)" };
+inline constexpr const char* kSemModeLong[4] = { "Low Pass (Stock)", "Band Pass (ATC-X)", "High Pass (96 Cart)", "Notch (Mod)" };
+inline constexpr const char* kSemModeNeutralLong[4] = { "Low Pass (Stock)", "Band Pass (Mod)", "High Pass (Mod)", "Notch (Mod)" };
+
+inline const char* semModeLongLabel(int idx) {
+    const size_t i = static_cast<size_t>(std::clamp(idx, 0, 3));
+    return kTrademarkFree ? kSemModeNeutralLong[i] : kSemModeLong[i];
+}
 
 inline constexpr const char* kOsc2ModeShort[4] = { "NORM", "SYNC", "FREE", "FR+S" };
 inline constexpr const char* kOsc2ModeLong[4] = { "0: Normal", "1: Hard Sync", "2: Free Run", "3: Free + Sync" };
@@ -476,7 +482,7 @@ inline std::string formatLed3(ParamId id, int rawVal) {
             return kXModShort[static_cast<size_t>(v)];
         case ParamFormat::Cartridge: {
             static constexpr const char* kAuth[4] = { "24d", "ob", "303", "ArP" };
-            static constexpr const char* kFree[4] = { "24d", "SUF", "d10", "Ot4" };
+            static constexpr const char* kFree[4] = { "24d", "SUF", "d10", "4PL" };
             return (kTrademarkFree ? kFree : kAuth)[static_cast<size_t>(v)];
         }
         case ParamFormat::SemMode:
@@ -590,7 +596,7 @@ inline std::string formatOption(const ParamSpec& s, int rawVal) {
         case ParamFormat::Osc2Mode:    return kOsc2ModeLong[static_cast<size_t>(v)];
         case ParamFormat::XModDest:    return kXModLong[static_cast<size_t>(v)];
         case ParamFormat::Cartridge:   return cartridgeLongLabel(v);
-        case ParamFormat::SemMode:     return kSemModeLong[static_cast<size_t>(v)];
+        case ParamFormat::SemMode:     return semModeLongLabel(v);
         case ParamFormat::Env3Dest:    return kEnv3DestLong[static_cast<size_t>(v)];
         case ParamFormat::LfoWave:     return kLfoWaveLong[static_cast<size_t>(v)];
         case ParamFormat::LfoDest:     return kLfoDestLong[static_cast<size_t>(v)];
