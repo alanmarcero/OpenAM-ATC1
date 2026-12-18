@@ -226,7 +226,9 @@ bool imagesBitIdentical(const juce::Image& a, const juce::Image& b) {
 void runAllUiInvariants(const juce::File& tempStorage) {
     std::printf("Running OpenAMATC1Shot UI, Gesture, Menu, Wheel, Keybed & QWERTY invariants...\n");
 
-    OpenAMAtc1Processor proc;
+    // Heap-allocate OpenAMAtc1Processor instances (~372 KB each) to stay within Windows' 1 MB default stack.
+    auto procOwner = std::make_unique<OpenAMAtc1Processor>();
+    auto& proc = *procOwner;
     proc.setTestStorageFolder(tempStorage);
     proc.prepareToPlay(48000.0, 256);
 
@@ -607,7 +609,8 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         juce::MemoryBlock stateBlob;
         proc.getStateInformation(stateBlob);
 
-        OpenAMAtc1Processor proc2;
+        auto proc2Owner = std::make_unique<OpenAMAtc1Processor>();
+        auto& proc2 = *proc2Owner;
         proc2.setTestStorageFolder(tempStorage);
         proc2.prepareToPlay(48000.0, 256);
         auto ed2 = std::make_unique<OpenAMAtc1Editor>(proc2);
@@ -634,25 +637,28 @@ void runAllUiInvariants(const juce::File& tempStorage) {
 
         // 3b. Headless MIDI Program Change, Bank Select (CC 0 + CC 32), Post-PC CC preservation, Live SysEx & Bank SysEx Tx.
         {
-            OpenAMAtc1Processor headless;
+            auto headlessOwner = std::make_unique<OpenAMAtc1Processor>();
+            auto& headless = *headlessOwner;
             headless.setTestStorageFolder(tempStorage);
             headless.prepareToPlay(48000.0, 256);
 
-            // NO editor open: CC 32 = 2 (Bank 3: 303), PC 5 -> getStateInformation -> restore!
+            // NO editor open: CC 32 = 3 (Bank 4: 303), PC 5 -> getStateInformation -> restore!
+            constexpr int kBank303 = OpenAMAtc1Processor::kFirstFactoryBankIndex + 2;
             juce::MidiBuffer pcBuf;
-            pcBuf.addEvent(juce::MidiMessage::controllerEvent(1, 32, 2), 0);
+            pcBuf.addEvent(juce::MidiMessage::controllerEvent(1, 32, kBank303), 0);
             pcBuf.addEvent(juce::MidiMessage::programChange(1, 5), 4);
             pumpAudio(headless, 2, 256, &pcBuf);
 
             juce::MemoryBlock headlessBlob;
             headless.getStateInformation(headlessBlob);
 
-            OpenAMAtc1Processor restored;
+            auto restoredOwner = std::make_unique<OpenAMAtc1Processor>();
+            auto& restored = *restoredOwner;
             restored.setTestStorageFolder(tempStorage);
             restored.prepareToPlay(48000.0, 256);
             restored.setStateInformation(headlessBlob.getData(), static_cast<int>(headlessBlob.getSize()));
             const auto rSnap = restored.getUiSnapshot();
-            check(rSnap.activeBank == 2 && rSnap.activeSlot == 5 && rSnap.paramValue(atc1::ParamId::CartridgeType) == 2,
+            check(rSnap.activeBank == kBank303 && rSnap.activeSlot == 5 && rSnap.paramValue(atc1::ParamId::CartridgeType) == 2,
                   "Headless MIDI Program Change (no editor open) survives getStateInformation/setStateInformation");
 
             // Strict ATC-1 Bank Select requires CC 0 == 0: CC 0 = 2 must NOT change bank!
@@ -1214,19 +1220,41 @@ void runAllUiInvariants(const juce::File& tempStorage) {
 
             // 3e. Startup mode, latency/tail, global params, CC 1 remap, CC 123 sustain, 0xF8 LED, Compare, User Bank PC, lossless 512.
             {
-                OpenAMAtc1Processor fresh;
+                auto freshOwner = std::make_unique<OpenAMAtc1Processor>();
+                auto& fresh = *freshOwner;
                 fresh.setTestStorageFolder(tempStorage);
                 fresh.prepareToPlay(48000.0, 256);
-                check(fresh.getUiSnapshot().selectedPad == atc1::PadExitBank,
+                const auto freshSnap = fresh.getUiSnapshot();
+                check(freshSnap.selectedPad == atc1::PadExitBank,
                       "Processor starts in Patch Play Mode (PadExitBank)");
+                check(freshSnap.activeBank == 0 && freshSnap.activeSlot == 0
+                      && freshSnap.patchName == "BA AlwaysMoog"
+                      && freshSnap.bankName == "Bank 1: Alan M Bank A (001-128)"
+                      && fresh.getCurrentProgram() == 0
+                      && fresh.getProgramName(0) == "BA AlwaysMoog",
+                      "Fresh startup loads Alan M Bank A slot 0 (BA AlwaysMoog)");
+                check(atc1ui::Atc1EditorDeck::bankPatchReadoutText(OpenAMAtc1Processor::kAlanBankIndex, 0) == "B1:001 ALAN"
+                      && atc1ui::Atc1EditorDeck::bankPatchReadoutText(OpenAMAtc1Processor::kFirstFactoryBankIndex, 0)
+                             == ("B2:129 " + juce::String(atc1::cartridgeShortLabel(0)))
+                      && atc1ui::Atc1EditorDeck::bankPatchReadoutText(OpenAMAtc1Processor::kUserBankIndex, 0) == "USR:001",
+                      "Bank/Patch readout labels reflect Alan M at Bank 1 and factory banks at Banks 2..5");
+                fresh.uiStepProgram(1);
+                const auto stepSnap = fresh.getUiSnapshot();
+                check(stepSnap.activeBank == 0 && stepSnap.activeSlot == 1
+                      && stepSnap.patchName == "BA Analog Saw",
+                      "uiStepProgram(1) steps forward inside Alan M Bank A");
+                fresh.uiStepProgram(-1);
+                check(fresh.getUiSnapshot().activeBank == 0 && fresh.getUiSnapshot().activeSlot == 0
+                      && fresh.getUiSnapshot().patchName == "BA AlwaysMoog",
+                      "uiStepProgram(-1) steps back to Alan M Bank A slot 0");
                 check(fresh.getLatencySamples() > 0 && std::abs(fresh.getTailLengthSeconds() - 15.0) < 1e-6,
                       "Reports positive oversampler latency and 15.0 s tail length");
 
                 // OctaveTranspose is per-patch; PatchVolume is global.
-                fresh.uiSelectProgram(0, 0);
+                fresh.uiSelectProgram(OpenAMAtc1Processor::kFirstFactoryBankIndex, 0);
                 fresh.uiSetParam(atc1::ParamId::PatchVolume, 73);
                 fresh.uiSetParam(atc1::ParamId::OctaveTranspose, -1);
-                fresh.uiSelectProgram(0, 1);
+                fresh.uiSelectProgram(OpenAMAtc1Processor::kFirstFactoryBankIndex, 1);
                 const auto gSnap = fresh.getUiSnapshot();
                 check(gSnap.paramValue(atc1::ParamId::PatchVolume) == 73
                       && gSnap.paramValue(atc1::ParamId::OctaveTranspose) != -1,
@@ -1299,14 +1327,15 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                           "Program Change with CC 32 = 5 addresses User Bank on audio thread");
                 }
 
-                // Bundled Alan M Bank A (index 4): names, per-patch cartridges, rescan persistence, and CC 32 = 4 PC.
+                // Bundled Alan M Bank A (index 0): names, per-patch cartridges, rescan persistence, and CC 32 = 0 PC.
                 {
                     fresh.reloadUserBank();
                     check(fresh.getNumPrograms() == 640
                           && fresh.getBankPatchCount(OpenAMAtc1Processor::kAlanBankIndex) == 128
                           && fresh.getPatchName(OpenAMAtc1Processor::kAlanBankIndex, 0) == "BA AlwaysMoog"
-                          && fresh.getPatchName(OpenAMAtc1Processor::kAlanBankIndex, 127) == "LD JP08 48 Uni",
-                          "Alan M Bank A exposes 128 named patches and survives reloadUserBank");
+                          && fresh.getPatchName(OpenAMAtc1Processor::kAlanBankIndex, 127) == "LD JP08 48 Uni"
+                          && fresh.getPatchName(OpenAMAtc1Processor::kFirstFactoryBankIndex, 6) == "Black Bubble",
+                          "Alan M Bank A exposes 128 named patches, factory MINI starts at index 1, and reloadUserBank preserves it");
                     fresh.uiSelectProgram(OpenAMAtc1Processor::kAlanBankIndex, 0);
                     const int c0 = fresh.getUiSnapshot().paramValue(atc1::ParamId::CartridgeType);
                     fresh.uiSelectProgram(OpenAMAtc1Processor::kAlanBankIndex, 1);
@@ -1324,7 +1353,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                     check(aSnap.activeBank == OpenAMAtc1Processor::kAlanBankIndex && aSnap.activeSlot == 1
                           && aSnap.patchName == "BA Analog Saw"
                           && aSnap.paramValue(atc1::ParamId::CartridgeType) == 1,
-                          "Program Change with CC 32 = 4 addresses Alan M Bank A with name and cartridge");
+                          "Program Change with CC 32 = 0 addresses Alan M Bank A with name and cartridge");
                 }
 
                 // Lossless round-trip across ALL 640 individual embedded bundled patches (load + flush + state raw64).
@@ -1332,11 +1361,11 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                     int losslessFails = 0;
                     int checkedCount = 0;
                     const std::array<const char*, OpenAMAtc1Processor::kFactoryBankCount> bankFiles = {{
+                        "presets/Alan_M_ATC1_Bank_A.syx",
                         "presets/atc1_factory_1998_bank1.syx",
                         "presets/atc1_factory_1998_bank2.syx",
                         "presets/atc1_factory_1998_bank3.syx",
-                        "presets/atc1_factory_1998_bank4.syx",
-                        "presets/Alan_M_ATC1_Bank_A.syx"
+                        "presets/atc1_factory_1998_bank4.syx"
                     }};
                     const auto cwd = juce::File::getCurrentWorkingDirectory();
                     for (int b = 0; b < OpenAMAtc1Processor::kFactoryBankCount; ++b) {
@@ -1424,11 +1453,61 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                           "Hold PRESSURE + EXIT and Hold GLIDE + OSC 1 Freq toggle OS 2.x flags");
                     juce::MemoryBlock os2Blob;
                     fresh.getStateInformation(os2Blob);
-                    OpenAMAtc1Processor fresh2;
+                    auto fresh2Owner = std::make_unique<OpenAMAtc1Processor>();
+                    auto& fresh2 = *fresh2Owner;
                     fresh2.setTestStorageFolder(tempStorage);
                     fresh2.setStateInformation(os2Blob.getData(), static_cast<int>(os2Blob.getSize()));
                     check(!fresh2.getUiSnapshot().pressureEnabled && fresh2.getUiSnapshot().glideDefeatMask == 0x01u,
                           "OS 2.x pressureEnabled and glideDefeatMask persist across state round-trip");
+                }
+
+                // setStateInformation overrides fresh startup and migrates v1/v2 bank indices to v3.
+                {
+                    constexpr int kBankSem = OpenAMAtc1Processor::kFirstFactoryBankIndex + 1;
+                    fresh.uiSelectProgram(kBankSem, 7);
+                    juce::MemoryBlock v3Blob;
+                    fresh.getStateInformation(v3Blob);
+                    auto v3Xml = juce::AudioProcessor::getXmlFromBinary(v3Blob.getData(), static_cast<int>(v3Blob.getSize()));
+                    const int writtenVer = v3Xml != nullptr ? v3Xml->getIntAttribute("version", 0) : 0;
+                    auto v3Proc = std::make_unique<OpenAMAtc1Processor>();
+                    v3Proc->setTestStorageFolder(tempStorage);
+                    v3Proc->setStateInformation(v3Blob.getData(), static_cast<int>(v3Blob.getSize()));
+                    const auto v3Snap = v3Proc->getUiSnapshot();
+                    check(writtenVer == 3 && v3Snap.activeBank == kBankSem && v3Snap.activeSlot == 7
+                          && v3Snap.patchName == fresh.getPatchName(kBankSem, 7),
+                          "getStateInformation writes v3 and setStateInformation overrides fresh startup patch");
+
+                    if (v3Xml != nullptr) {
+                        const auto baseTree = juce::ValueTree::fromXml(*v3Xml);
+                        auto restoreBank = [&](int ver, int bank) {
+                            auto tree = baseTree.createCopy();
+                            tree.setProperty("version", ver, nullptr);
+                            tree.setProperty("activeBank", bank, nullptr);
+                            juce::MemoryBlock blob;
+                            if (auto outXml = tree.createXml()) {
+                                juce::AudioProcessor::copyXmlToBinary(*outXml, blob);
+                            }
+                            auto p = std::make_unique<OpenAMAtc1Processor>();
+                            p->setTestStorageFolder(tempStorage);
+                            p->setStateInformation(blob.getData(), static_cast<int>(blob.getSize()));
+                            return p->getUiSnapshot().activeBank;
+                        };
+                        bool v1Ok = restoreBank(1, 4) == OpenAMAtc1Processor::kUserBankIndex;
+                        bool v2Ok = restoreBank(2, 4) == OpenAMAtc1Processor::kAlanBankIndex
+                                 && restoreBank(2, 5) == OpenAMAtc1Processor::kUserBankIndex;
+                        for (int b = 0; b < 4; ++b) {
+                            v1Ok = v1Ok && restoreBank(1, b) == b + 1;
+                            v2Ok = v2Ok && restoreBank(2, b) == b + 1;
+                        }
+                        check(v1Ok, "setStateInformation migrates v1 banks (0..3 -> 1..4, 4 -> User)");
+                        check(v2Ok, "setStateInformation migrates v2 banks (0..3 -> 1..4, 4 -> Alan M, 5 -> User)");
+                        check(restoreBank(3, 0) == 0
+                              && restoreBank(3, 5) == OpenAMAtc1Processor::kUserBankIndex
+                              && restoreBank(3, -2) == 0
+                              && restoreBank(3, 99) == OpenAMAtc1Processor::kTotalBanks - 1
+                              && restoreBank(1, 99) == OpenAMAtc1Processor::kTotalBanks - 1,
+                              "setStateInformation preserves v3 banks and clamps out-of-range indices to [0, kTotalBanks - 1]");
+                    }
                 }
             }
         }
@@ -1799,7 +1878,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
     // 5. Bit-Identical Render Determinism Check
     // -------------------------------------------------------------------------
     {
-        proc.uiSelectProgram(0, 6); // Bank 1 #007 Black Bubble
+        proc.uiSelectProgram(OpenAMAtc1Processor::kFirstFactoryBankIndex, 6); // Bank 2: MINI #135 Black Bubble
         ed->panel().setExpanded(true, false);
         const auto imgA = renderPanelImage(*ed, 1440, 1184, 1.0f);
         const auto imgB = renderPanelImage(*ed, 1440, 1184, 1.0f);
@@ -1811,7 +1890,8 @@ void runAllUiInvariants(const juce::File& tempStorage) {
 
 void renderScreenshots(const juce::File& outDir, const juce::File& tempStorage) {
     outDir.createDirectory();
-    OpenAMAtc1Processor proc;
+    auto procOwner = std::make_unique<OpenAMAtc1Processor>();
+    auto& proc = *procOwner;
     proc.setTestStorageFolder(tempStorage);
     proc.prepareToPlay(48000.0, 256);
 

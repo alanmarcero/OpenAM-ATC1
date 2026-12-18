@@ -39,9 +39,10 @@ std::string formatPatchLed3(int activeBank, int activeSlot) {
 }
 
 juce::String formatTopBankLabel(int activeBank) {
-    if (activeBank >= 0 && activeBank < OpenAMAtc1Processor::kCartridgeBankCount) {
+    const int cartIdx = OpenAMAtc1Processor::cartridgeBankIndex(activeBank);
+    if (cartIdx >= 0) {
         return "BANK " + juce::String(activeBank + 1) + ": "
-             + juce::String(atc1::cartridgeShortLabel(activeBank));
+             + juce::String(atc1::cartridgeShortLabel(cartIdx));
     }
     if (activeBank == OpenAMAtc1Processor::kAlanBankIndex) {
         return "ALAN M BANK A";
@@ -652,8 +653,9 @@ void Atc1Panel::paintTopBar(juce::Graphics& g) const {
 
     // Bank selector pill with crisp vector dropdown chevron.
     const juce::String bankShort = formatTopBankLabel(snap_.activeBank);
-    const int topBankCart = (snap_.activeBank < OpenAMAtc1Processor::kCartridgeBankCount)
-        ? snap_.activeBank
+    const int topBankCartIdx = OpenAMAtc1Processor::cartridgeBankIndex(snap_.activeBank);
+    const int topBankCart = (topBankCartIdx >= 0)
+        ? topBankCartIdx
         : std::clamp(snap_.paramValue(atc1::ParamId::CartridgeType), 0, 3);
     drawBarBtn(bankBtnRect_, "", cartridgeAccent(topBankCart), false);
     g.setColour(juce::Colour(kColInkLight));
@@ -1345,8 +1347,8 @@ void Atc1Panel::triggerExportDialog() {
 void Atc1Panel::triggerExportBankDialog() {
     const auto dir = processor_.getStorageFolder();
     dir.createDirectory();
-    juce::String bankFileName = "ATC1_Bank_"
-        + juce::String(std::clamp(snap_.activeBank, 0, OpenAMAtc1Processor::kCartridgeBankCount - 1) + 1) + ".syx";
+    const int cartIdx = OpenAMAtc1Processor::cartridgeBankIndex(snap_.activeBank);
+    juce::String bankFileName = "ATC1_Bank_" + juce::String(std::max(cartIdx, 0) + 1) + ".syx";
     if (snap_.activeBank == OpenAMAtc1Processor::kAlanBankIndex) {
         bankFileName = "Alan_M_ATC1_Bank_A.syx";
     }

@@ -18,12 +18,19 @@
 
 class OpenAMAtc1Processor final : public juce::AudioProcessor {
 public:
+    static constexpr int kAlanBankIndex = 0;
+    static constexpr int kFirstFactoryBankIndex = 1;
     static constexpr int kCartridgeBankCount = 4;
-    static constexpr int kAlanBankIndex = 4;
     static constexpr int kFactoryBankCount = 5;
     static constexpr int kUserBankIndex = 5;
     static constexpr int kTotalBanks = 6;
     static constexpr int kScopePoints = 128;
+
+    static constexpr int cartridgeBankIndex(int bankIndex) noexcept {
+        return (bankIndex >= kFirstFactoryBankIndex && bankIndex < kFactoryBankCount)
+            ? (bankIndex - kFirstFactoryBankIndex)
+            : -1;
+    }
 
     struct UiSnapshot {
         std::array<int, atc1::kParamCount> params{};

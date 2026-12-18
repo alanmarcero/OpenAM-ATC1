@@ -15,20 +15,20 @@
 namespace {
 
 constexpr const char* kBankDisplayNamesAuth[OpenAMAtc1Processor::kTotalBanks] = {
-    "Bank 1: MINI (001-128)",
-    "Bank 2: SEM (129-256)",
-    "Bank 3: 303 (257-384)",
-    "Bank 4: 2600 (385-512)",
-    "Bank 5: Alan M Bank A (513-640)",
+    "Bank 1: Alan M Bank A (001-128)",
+    "Bank 2: MINI (129-256)",
+    "Bank 3: SEM (257-384)",
+    "Bank 4: 303 (385-512)",
+    "Bank 5: 2600 (513-640)",
     "User Bank"
 };
 
 constexpr const char* kBankDisplayNamesFree[OpenAMAtc1Processor::kTotalBanks] = {
-    "Bank 1: 24dB Ladder (001-128)",
-    "Bank 2: 12dB SVF (129-256)",
-    "Bank 3: 24dB Diode (257-384)",
-    "Bank 4: 24dB 4-Pole (385-512)",
-    "Bank 5: Alan M Bank A (513-640)",
+    "Bank 1: Alan M Bank A (001-128)",
+    "Bank 2: 24dB Ladder (129-256)",
+    "Bank 3: 12dB SVF (257-384)",
+    "Bank 4: 24dB Diode (385-512)",
+    "Bank 5: 24dB 4-Pole (513-640)",
     "User Bank"
 };
 
@@ -166,7 +166,7 @@ OpenAMAtc1Processor::OpenAMAtc1Processor()
     audioUserBankCount_ = pendingUserBankCount_;
     hasPendingUserBank_.store(false, std::memory_order_release);
 
-    // Load Bank 1, Patch 001 (official 1998 MINI factory bank) immediately on startup.
+    // Load Bank 1, Patch 001 (Alan M Bank A) immediately on startup.
     const auto& firstPatch = factoryBanks_[0][0];
     applyPatchToState(firstPatch, 0, 0, juce::String(firstPatch.name), false, true);
     engine_.loadPatch(currentPatch_, true);
@@ -194,16 +194,17 @@ void OpenAMAtc1Processor::loadEmbeddedFactoryBanks() {
         int namesSize;
     };
     const BankBlob blobs[kFactoryBankCount] = {
+        { BinaryData::Alan_M_ATC1_Bank_A_syx, BinaryData::Alan_M_ATC1_Bank_A_syxSize,
+          BinaryData::Alan_M_ATC1_Bank_A_names_txt, BinaryData::Alan_M_ATC1_Bank_A_names_txtSize },
         { BinaryData::atc1_factory_1998_bank1_syx, BinaryData::atc1_factory_1998_bank1_syxSize, nullptr, 0 },
         { BinaryData::atc1_factory_1998_bank2_syx, BinaryData::atc1_factory_1998_bank2_syxSize, nullptr, 0 },
         { BinaryData::atc1_factory_1998_bank3_syx, BinaryData::atc1_factory_1998_bank3_syxSize, nullptr, 0 },
-        { BinaryData::atc1_factory_1998_bank4_syx, BinaryData::atc1_factory_1998_bank4_syxSize, nullptr, 0 },
-        { BinaryData::Alan_M_ATC1_Bank_A_syx, BinaryData::Alan_M_ATC1_Bank_A_syxSize,
-          BinaryData::Alan_M_ATC1_Bank_A_names_txt, BinaryData::Alan_M_ATC1_Bank_A_names_txtSize }
+        { BinaryData::atc1_factory_1998_bank4_syx, BinaryData::atc1_factory_1998_bank4_syxSize, nullptr, 0 }
     };
 
     for (int b = 0; b < kFactoryBankCount; ++b) {
-        const int fallbackCart = (b < kCartridgeBankCount) ? b : 0;
+        const int cartIdx = cartridgeBankIndex(b);
+        const int fallbackCart = (cartIdx >= 0) ? cartIdx : 0;
         const auto customNames = parsePatchNameLines(blobs[b].namesData, blobs[b].namesSize);
         std::vector<atc1::Patch> parsed;
         atc1::parseSysexStream(
@@ -221,7 +222,7 @@ void OpenAMAtc1Processor::loadEmbeddedFactoryBanks() {
             if (slot < parsed.size() && patch.raw[55] > 3u) {
                 patch.params[static_cast<size_t>(atc1::ParamId::CartridgeType)] = fallbackCart;
             }
-            patch.name = (b < kCartridgeBankCount) ? atc1::factoryPatchName(b, i) : customNames[slot];
+            patch.name = (cartIdx >= 0) ? atc1::factoryPatchName(cartIdx, i) : customNames[slot];
             if (patch.name.empty()) {
                 patch.name = "Alan M #" + std::to_string(i + 1);
             }
@@ -1762,7 +1763,7 @@ void OpenAMAtc1Processor::getStateInformation(juce::MemoryBlock& destData) {
         reconcilePendingAudioChangesLocked();
         flushDirtyApvtsToPatch();
 
-        root.setProperty("version", 2, nullptr);
+        root.setProperty("version", 3, nullptr);
         root.setProperty("activeBank", activeBank_.load(std::memory_order_relaxed), nullptr);
         root.setProperty("activeSlot", activeSlot_.load(std::memory_order_relaxed), nullptr);
         root.setProperty("editorExpanded", editorExpanded_.load(std::memory_order_relaxed), nullptr);
@@ -1827,10 +1828,19 @@ void OpenAMAtc1Processor::setStateInformation(const void* data, int sizeInBytes)
     discardPendingAudioChangesLocked();
     reconcilingApvts_.store(true, std::memory_order_release);
 
-    // v1 states stored User Bank at index 4 before Alan M Bank A was inserted there.
+    // v1 stored 0..3 factory and 4 User; v2 stored 0..3 factory, 4 Alan M Bank A, and 5 User;
+    // v3 places Alan M Bank A at 0, factory banks at 1..4, and User at 5.
     const int stateVersion = static_cast<int>(root.getProperty("version", 1));
     const int savedBank = static_cast<int>(root.getProperty("activeBank", 0));
-    const int mappedBank = (stateVersion < 2 && savedBank == kAlanBankIndex) ? kUserBankIndex : savedBank;
+    int mappedBank = savedBank;
+    if (stateVersion < 2) {
+        if (savedBank >= 0 && savedBank < kCartridgeBankCount) mappedBank = savedBank + 1;
+        else if (savedBank == 4) mappedBank = kUserBankIndex;
+    } else if (stateVersion == 2) {
+        if (savedBank >= 0 && savedBank < kCartridgeBankCount) mappedBank = savedBank + 1;
+        else if (savedBank == 4) mappedBank = kAlanBankIndex;
+        else if (savedBank == 5) mappedBank = kUserBankIndex;
+    }
     activeBank_.store(std::clamp(mappedBank, 0, kTotalBanks - 1),
                       std::memory_order_relaxed);
     activeSlot_.store(std::max(0, static_cast<int>(root.getProperty("activeSlot", 0))),
