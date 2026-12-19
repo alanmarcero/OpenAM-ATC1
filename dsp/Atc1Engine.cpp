@@ -189,6 +189,7 @@ void Atc1Engine::reset() {
     aftertouchTarget_ = aftertouchSmooth_ = 0.0;
     hasMidiClk_ = false;
     midiClkTicks_ = 0;
+    transportWasPlaying_ = false;
     snapVoiceSmoothers();
     scope_.fill(0.0f);
     scopeWriteIdx_ = 0;
@@ -275,17 +276,22 @@ void Atc1Engine::setHostTempo(double bpm) {
 
 void Atc1Engine::setHostTransport(bool playing, double ppq, double bpm) {
     setHostTempo(bpm);
+    if (!playing && transportWasPlaying_) {
+        lfo2_.resetSync();
+    }
+    transportWasPlaying_ = playing;
     const int clkDiv = params_[static_cast<size_t>(ParamId::Lfo2ClockSync)];
-    if (playing && clkDiv > 0 && std::isfinite(ppq)) {
-        lfo2_.setPhase(ppq / Atc1Lfo::beatsPerCycle(clkDiv));
+    if (playing && clkDiv > 0 && std::isfinite(ppq) && ppq >= 0.0) {
+        lfo2_.syncPhase(ppq / Atc1Lfo::beatsPerCycle(clkDiv));
     }
 }
 
 void Atc1Engine::onMidiClockStart() {
     hasMidiClk_ = false;
     midiClkTicks_ = 0;
+    lfo2_.resetSync();
     if (params_[static_cast<size_t>(ParamId::Lfo2ClockSync)] > 0) {
-        lfo2_.setPhase(0.0);
+        lfo2_.syncPhase(0.0);
     }
 }
 
@@ -301,7 +307,7 @@ void Atc1Engine::onMidiClockTick() {
     ++midiClkTicks_;
     const int clkDiv = params_[static_cast<size_t>(ParamId::Lfo2ClockSync)];
     if (clkDiv > 0) {
-        lfo2_.setPhase((double(midiClkTicks_) / 24.0) / Atc1Lfo::beatsPerCycle(clkDiv));
+        lfo2_.syncPhase((double(midiClkTicks_) / 24.0) / Atc1Lfo::beatsPerCycle(clkDiv));
     }
 }
 
@@ -605,14 +611,16 @@ double Atc1Engine::processOneSample(double extSample) {
         params_[static_cast<size_t>(ParamId::Env3Sustain)],
         params_[static_cast<size_t>(ParamId::Env3Release)]);
 
-    const double e1Val = params_[static_cast<size_t>(ParamId::Env1Invert)] != 0 ? (1.0 - e1Raw) : e1Raw;
-    const double e3Val = params_[static_cast<size_t>(ParamId::Env3Invert)] != 0 ? (1.0 - e3Raw) : e3Raw;
+    const bool env1Inv = params_[static_cast<size_t>(ParamId::Env1Invert)] != 0;
+    const bool env3Inv = params_[static_cast<size_t>(ParamId::Env3Invert)] != 0;
     const double e1Depth = std::clamp((double(params_[static_cast<size_t>(ParamId::Env1Amount)]) + mwE1A) / 127.0, 0.0, 1.5);
     const double e3Depth = std::clamp((double(params_[static_cast<size_t>(ParamId::Env3Amount)]) + mwE3A) / 127.0, 0.0, 1.5);
+    const double e1Vel = velGain(ParamId::Env1VelSens);
+    const double e3Vel = velGain(ParamId::Env3VelSens);
 
-    const double env1Mod = e1Val * e1Depth * velGain(ParamId::Env1VelSens);
+    const double env1Mod = env1Inv ? (e1Depth * (1.0 - e1Raw * e1Vel)) : (e1Raw * e1Depth * e1Vel);
     const double env2Amp = e2Raw * velGain(ParamId::Env2VelSens);
-    const double env3Mod = e3Val * e3Depth * velGain(ParamId::Env3VelSens);
+    const double env3Mod = env3Inv ? (e3Depth * (1.0 - e3Raw * e3Vel)) : (e3Raw * e3Depth * e3Vel);
 
     // 5. ENV 3 assignable target (14 authentic destinations).
     double e3Pitch = 0.0, e3O1F = 0.0, e3O2F = 0.0, e3O1Pw = 0.0, e3O2Pw = 0.0;
@@ -759,7 +767,7 @@ double Atc1Engine::processOneSample(double extSample) {
                               - generateVcoWaveNaive(ph2Before, osc2Pw, o2Tri, o2Saw, o2Pul);
             o2s += 0.5 * jump * dSync * dSync;
             double postCorr = -0.5 * jump * alphaSync * alphaSync;
-            if (osc2Inc > 1e-12 && (o2Saw || o2Pul)) {
+            if (osc2Inc > 1e-12 && (o2Tri || o2Saw || o2Pul)) {
                 auto addEdge = [&](double edge, double dir) noexcept {
                     const double ePos = (edge > old2) ? edge : (edge + 1.0);
                     if (ePos <= endPh2) {
@@ -767,6 +775,22 @@ double Atc1Engine::processOneSample(double extSample) {
                         if (t < 1.0) postCorr -= dir * t * t;
                     }
                 };
+                auto addCorner = [&](double edge, double slopeJump) noexcept {
+                    const double ePos = (edge > old2) ? edge : (edge + 1.0);
+                    if (ePos <= endPh2) {
+                        const double t = (ePos - old2) / osc2Inc;
+                        if (t < 1.0) postCorr += slopeJump * (osc2Inc / 6.0) * t * t * t;
+                    }
+                };
+                if (o2Tri) {
+                    addCorner(0.0, +8.0);
+                    addCorner(0.5, -8.0);
+                    if (ph2Before >= 0.5) {
+                        const double blampScale = 8.0 * (osc2Inc / 6.0);
+                        o2s += blampScale * dSync * dSync * dSync;
+                        postCorr += blampScale * alphaSync * alphaSync * alphaSync;
+                    }
+                }
                 if (o2Saw) addEdge(0.0, +1.0);
                 if (o2Pul) {
                     addEdge(0.0, +1.0);

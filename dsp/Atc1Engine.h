@@ -151,13 +151,35 @@ public:
         heldSample_ = 0.0;
         nzState_ = 0.0;
         rng_ = seed;
+        resetSync();
     }
     void keyReset() {
         phase_ = 0.0;
         heldSample_ = nextNoise();
+        wrappedSinceSync_ = false;
     }
     void setPhase(double phase01) noexcept {
         phase_ = phase01 - std::floor(phase01);
+    }
+    void resetSync() noexcept {
+        lastSyncCycle_ = 0;
+        hasSyncCycle_ = false;
+        wrappedSinceSync_ = false;
+    }
+    void syncPhase(double cyclePos) {
+        const double fl = std::floor(cyclePos);
+        const auto cycle = static_cast<int64_t>(fl);
+        const double wrapped = cyclePos - fl;
+        if (hasSyncCycle_ && cycle != lastSyncCycle_) {
+            const bool alreadyWrapped = wrappedSinceSync_ && (cycle == lastSyncCycle_ + 1);
+            if (!alreadyWrapped) {
+                heldSample_ = nextNoise();
+            }
+        }
+        wrappedSinceSync_ = false;
+        lastSyncCycle_ = cycle;
+        hasSyncCycle_ = true;
+        phase_ = wrapped;
     }
 
     // ATC-1 manual p. ii (0.1..50 Hz), anchored to P409 r=18 -> 3.47 Hz and shaped with OpenAM-01 lfoHz.
@@ -217,6 +239,7 @@ public:
         if (phase_ >= 1.0) {
             phase_ -= std::floor(phase_);
             heldSample_ = nextNoise();
+            wrappedSinceSync_ = true;
         }
         if (wave == 4) {
             nzState_ = flushDenorm(nzState_ + (nextNoise() * nzScale_ - nzState_) * nzAlpha_);
@@ -246,6 +269,9 @@ private:
     double nzScale_ = 4.2;
     double nzState_ = 0.0;
     uint32_t rng_ = 0x51A7C1u;
+    int64_t lastSyncCycle_ = 0;
+    bool hasSyncCycle_ = false;
+    bool wrappedSinceSync_ = false;
 };
 
 class Atc1Engine {
@@ -391,6 +417,7 @@ private:
     uint64_t lastMidiClkSample_ = 0;
     bool hasMidiClk_ = false;
     uint32_t midiClkTicks_ = 0;
+    bool transportWasPlaying_ = false;
 
     // Telemetry
     double lastCutoffHz_ = 2000.0;

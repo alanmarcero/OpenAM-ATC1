@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace {
 
@@ -760,7 +761,7 @@ void OpenAMAtc1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     if (auto* ph = getPlayHead()) {
         if (auto pos = ph->getPosition()) {
             const double bpm = pos->getBpm().orFallback(0.0);
-            const double ppq = pos->getPpqPosition().orFallback(-1.0);
+            const double ppq = pos->getPpqPosition().orFallback(std::numeric_limits<double>::quiet_NaN());
             engine_.setHostTransport(pos->getIsPlaying(), ppq, bpm);
         }
     }

@@ -944,20 +944,21 @@ int main(int argc, char** argv) {
         check(std::abs(20.0 * std::log10((nr96 + 1e-12) / (nr48 + 1e-12))) < 0.6,
               "White noise band-limited RMS drifted between 48 kHz and 96 kHz");
 
-        // Regression: hard sync suppresses aliasing spike at semi=+19 (~3x ratio) for saw & pulse
-        auto syncAsrDb = [](bool isPulse) {
+        // Regression: hard sync suppresses aliasing spike for saw, pulse, and triangle.
+        auto syncAsrDb = [](int midiNote, double f1, int osc2Semi, bool isTri, bool isPulse) {
             constexpr int kN = 16384, kWarm = 2048;
             constexpr double sr = 48000.0;
             Atc1Engine eng; eng.prepare(sr);
             eng.setParam(ParamId::Mix1, 0); eng.setParam(ParamId::Mix2, 100);
             eng.setParam(ParamId::Osc1Saw, 1);
-            eng.setParam(ParamId::Osc2Saw, isPulse ? 0 : 1);
+            eng.setParam(ParamId::Osc2Saw, (!isTri && !isPulse) ? 1 : 0);
             eng.setParam(ParamId::Osc2Pul, isPulse ? 1 : 0);
-            eng.setParam(ParamId::Osc2Tri, 0); eng.setParam(ParamId::Osc2Pw, 60);
-            eng.setParam(ParamId::Osc2Mode, 1); eng.setParam(ParamId::Osc2Freq, 19);
+            eng.setParam(ParamId::Osc2Tri, isTri ? 1 : 0);
+            if (isPulse) eng.setParam(ParamId::Osc2Pw, 60);
+            eng.setParam(ParamId::Osc2Mode, 1); eng.setParam(ParamId::Osc2Freq, osc2Semi);
             eng.setParam(ParamId::VcfCutoff, 127); eng.setParam(ParamId::VcfResonance, 0);
             eng.setParam(ParamId::Env2Attack, 0); eng.setParam(ParamId::Env2Sustain, 127);
-            eng.noteOn(81, 100);
+            eng.noteOn(midiNote, 100);
             std::vector<float> l(kWarm + kN), r(kWarm + kN);
             eng.processBlock(l.data(), r.data(), nullptr, kWarm + kN, 1.0f);
             std::vector<double> re(kN), im(kN, 0.0);
@@ -985,14 +986,14 @@ int main(int argc, char** argv) {
                 const double f = k * sr / kN;
                 if (f < 200.0 || f > 20000.0) continue;
                 const double pwr = re[k] * re[k] + im[k] * im[k];
-                const double near = std::round(f / 880.0) * 880.0;
-                const bool isHarm = near >= 880.0 && std::abs(f - near) < 25.0;
+                const double near = std::round(f / f1) * f1;
+                const bool isHarm = near >= f1 && std::abs(f - near) < 25.0;
                 if (isHarm) sigP += pwr;
                 if (!isHarm) alP += pwr;
             }
             return 10.0 * std::log10(alP / std::max(sigP, 1e-18));
         };
-        check(syncAsrDb(false) < -33.0 && syncAsrDb(true) < -34.0,
+        check(syncAsrDb(81, 880.0, 19, false, false) < -33.0 && syncAsrDb(81, 880.0, 19, false, true) < -34.0,
               "Hard-sync semi=+19 saw/pulse aliasing spike suppressed");
 
         // Regression: NaN on extIn outputs finite values and does not poison subsequent audio.
@@ -1224,6 +1225,239 @@ int main(int argc, char** argv) {
                 eng.processBlock(a.data(), b.data(), nullptr, 24000, 1.0f);
                 check(rmsOf(a, 256, 24000) > 0.015, "Inverted-envelope factory patch P159/P431 stays cleanly audible");
             }
+        }
+
+        // Regression (ATC1-001): inverted ENV 1/3 velocity scales the downward dip, not resting level.
+        {
+            auto measureInvEnv1 = [](const Patch& p, int vel) {
+                Atc1Engine eng;
+                eng.prepare(48000.0);
+                eng.loadPatch(p, true);
+                std::vector<float> l(256), r(256);
+                eng.processBlock(l.data(), r.data(), nullptr, 16, 1.0f);
+                const double fcIdle = eng.lastCutoffHz();
+                eng.noteOn(48, vel);
+                eng.processBlock(l.data(), r.data(), nullptr, 1, 1.0f);
+                const double fcStart = eng.lastCutoffHz();
+                double fcMin = fcStart;
+                for (int blk = 0; blk < 120; ++blk) {
+                    eng.processBlock(l.data(), r.data(), nullptr, 256, 1.0f);
+                    fcMin = std::min(fcMin, eng.lastCutoffHz());
+                }
+                eng.noteOff(48);
+                for (int blk = 0; blk < 200; ++blk) {
+                    eng.processBlock(l.data(), r.data(), nullptr, 256, 1.0f);
+                }
+                return std::array<double, 3>{ fcIdle, fcStart, fcMin };
+            };
+
+            Patch pInv1 = makeInitPatch(0);
+            pInv1.set(ParamId::VcfCutoff, 24);
+            pInv1.set(ParamId::VcfKeytrack, 0);
+            pInv1.set(ParamId::Env1Amount, 127);
+            pInv1.set(ParamId::Env1VelSens, 127);
+            pInv1.set(ParamId::Env1Attack, 40);
+            pInv1.set(ParamId::Env1Decay, 20);
+            pInv1.set(ParamId::Env1Sustain, 0);
+            pInv1.set(ParamId::Env1Release, 0);
+            pInv1.set(ParamId::Env1Invert, 1);
+
+            const auto soft1 = measureInvEnv1(pInv1, 32);
+            const auto loud1 = measureInvEnv1(pInv1, 127);
+            check(std::abs(soft1[1] - loud1[1]) / std::max(1.0, loud1[1]) < 0.02
+                      && std::abs(soft1[1] - soft1[0]) / std::max(1.0, soft1[0]) < 0.02,
+                  "Inverted ENV 1 note-on starting cutoff matches idle across velocities");
+            check(soft1[2] > loud1[2] * 4.0,
+                  "Inverted ENV 1 dips less deeply at vel=32 than vel=127");
+
+            auto measureRestAfterRelease = [](const Patch& p, int vel) {
+                Atc1Engine eng;
+                eng.prepare(48000.0);
+                eng.loadPatch(p, true);
+                std::vector<float> l(256), r(256);
+                eng.noteOn(48, vel);
+                for (int blk = 0; blk < 40; ++blk) eng.processBlock(l.data(), r.data(), nullptr, 256, 1.0f);
+                eng.noteOff(48);
+                for (int blk = 0; blk < 200; ++blk) eng.processBlock(l.data(), r.data(), nullptr, 256, 1.0f);
+                return eng.lastCutoffHz();
+            };
+            const double restSoft = measureRestAfterRelease(pInv1, 32);
+            const double restLoud = measureRestAfterRelease(pInv1, 127);
+            check(std::abs(restSoft - restLoud) / std::max(1.0, restLoud) < 0.02,
+                  "Inverted ENV 1 resting cutoff after release matches across velocities");
+
+            if (allFactory.size() >= 167) {
+                const Patch& p167 = allFactory[166];
+                if (p167.get(ParamId::Env1Invert) != 0 && p167.get(ParamId::Env1VelSens) > 0) {
+                    const auto fSoft = measureInvEnv1(p167, 32);
+                    const auto fLoud = measureInvEnv1(p167, 127);
+                    check(std::abs(fSoft[1] - fLoud[1]) / std::max(1.0, fLoud[1]) < 0.05 && fSoft[2] > fLoud[2] * 1.5,
+                          "Factory P167 inverted ENV 1 keeps resting cutoff fixed and scales dip with velocity");
+                }
+            }
+
+            // Inverted ENV 3 -> OSC 1 Level (dest 3): start and resting RMS match across velocities, dip scales.
+            auto measureInvEnv3 = [](int vel) {
+                Atc1Engine eng;
+                eng.prepare(48000.0);
+                Patch p = makeInitPatch(0);
+                p.set(ParamId::Osc1Tri, 1); p.set(ParamId::Osc1Saw, 0);
+                p.set(ParamId::Mix1, 0); p.set(ParamId::Mix2, 0);
+                p.set(ParamId::VcfCutoff, 127); p.set(ParamId::VcfResonance, 0);
+                p.set(ParamId::Env2Attack, 0); p.set(ParamId::Env2Sustain, 127); p.set(ParamId::Env2Release, 127);
+                p.set(ParamId::Env2VelSens, 0);
+                p.set(ParamId::Env3Dest, 3);
+                p.set(ParamId::Env3Amount, 127);
+                p.set(ParamId::Env3VelSens, 127);
+                p.set(ParamId::Env3Attack, 55);
+                p.set(ParamId::Env3Decay, 20);
+                p.set(ParamId::Env3Sustain, 127);
+                p.set(ParamId::Env3Release, 0);
+                p.set(ParamId::Env3Invert, 1);
+                eng.loadPatch(p, true);
+                eng.noteOn(60, vel);
+                std::vector<float> l(4096), r(4096);
+                eng.processBlock(l.data(), r.data(), nullptr, 256, 1.0f);
+                const double startRms = rmsOf(l, 64, 256);
+                double minRms = startRms;
+                for (int blk = 0; blk < 30; ++blk) {
+                    eng.processBlock(l.data(), r.data(), nullptr, 2048, 1.0f);
+                    minRms = std::min(minRms, rmsOf(l, 0, 2048));
+                }
+                eng.noteOff(60);
+                eng.processBlock(l.data(), r.data(), nullptr, 4096, 1.0f);
+                eng.processBlock(l.data(), r.data(), nullptr, 4096, 1.0f);
+                const double restRms = rmsOf(l, 2048, 4096);
+                return std::array<double, 3>{ startRms, minRms, restRms };
+            };
+            const auto e3Soft = measureInvEnv3(32);
+            const auto e3Loud = measureInvEnv3(127);
+            check(std::abs(e3Soft[0] - e3Loud[0]) / std::max(1e-6, e3Loud[0]) < 0.05,
+                  "Inverted ENV 3 starting mod level matches across velocities");
+            check(e3Soft[1] > e3Loud[1] * 3.0,
+                  "Inverted ENV 3 dips less deeply at vel=32 than vel=127");
+            check(std::abs(e3Soft[2] - e3Loud[2]) / std::max(1e-6, e3Loud[2]) < 0.05,
+                  "Inverted ENV 3 resting mod level after release matches across velocities");
+        }
+
+        // Regression (ATC1-002): LFO 2 clock sync advances when host reports playing with unavailable PPQ (-1.0).
+        {
+            Atc1Engine eng;
+            eng.prepare(48000.0);
+            Patch p = makeInitPatch(0);
+            p.set(ParamId::VcfCutoff, 64);
+            p.set(ParamId::VcfKeytrack, 0);
+            p.set(ParamId::Env1Amount, 0);
+            p.set(ParamId::Lfo2ClockSync, 3); // 1/4 note = 2 Hz @ 120 BPM
+            p.set(ParamId::Lfo2Wave, 0);      // Triangle (starts at 0.0)
+            p.set(ParamId::Lfo2Dest, 7);      // VCF Cutoff
+            p.set(ParamId::Lfo2Depth, 80);
+            eng.loadPatch(p, true);
+            eng.noteOn(48, 100);
+            std::vector<float> bl(512), br(512);
+            double fcFirst = 0.0;
+            double fcPeak = 0.0;
+            for (int blk = 0; blk < 16; ++blk) {
+                eng.setHostTransport(true, -1.0, 120.0);
+                eng.processBlock(bl.data(), br.data(), nullptr, 512, 1.0f);
+                if (blk == 0) fcFirst = eng.lastCutoffHz();
+                fcPeak = std::max(fcPeak, eng.lastCutoffHz());
+            }
+            check(fcPeak > fcFirst * 2.5,
+                  "LFO 2 clock sync advances across blocks when host PPQ is unavailable (-1.0)");
+        }
+
+        // Regression (ATC1-003): Clock-synced LFO 2 Random (S&H) updates on cycle wraps inside syncPhase().
+        {
+            // Direct unit check: wrap occurring in syncPhase (phase stopped at ~0.99) triggers a new sample;
+            // wrap already handled by process() does not double-step on the subsequent syncPhase call.
+            Atc1Lfo lfo;
+            lfo.setSampleRate(48000.0);
+            lfo.reset(0x123456u);
+            lfo.syncPhase(0.0);
+            double prev = lfo.process(2.0, 5);
+            int changes = 0;
+            for (int beat = 1; beat <= 4; ++beat) {
+                lfo.syncPhase(double(beat) - 0.01);
+                for (int i = 0; i < 120; ++i) (void)lfo.process(2.0, 5); // ends near 0.995 (no wrap)
+                lfo.syncPhase(double(beat));
+                const double cur = lfo.process(2.0, 5);
+                if (cur != prev) ++changes;
+                prev = cur;
+            }
+            check(changes == 4, "Atc1Lfo::syncPhase updates Random (S&H) on every beat wrap missed by process()");
+
+            lfo.syncPhase(4.999);
+            const double beforeWrap = lfo.process(2.0, 5);
+            double afterProcessWrap = beforeWrap;
+            for (int i = 0; i < 64; ++i) afterProcessWrap = lfo.process(2.0, 5);
+            lfo.syncPhase(5.002);
+            const double afterSync = lfo.process(2.0, 5);
+            check(afterProcessWrap != beforeWrap && afterSync == afterProcessWrap,
+                  "Atc1Lfo::syncPhase avoids double-stepping Random (S&H) after process() wrap");
+
+            // Engine integration: (a) onMidiClockTick() at 119.5 BPM effective spacing (24 ticks/beat).
+            Atc1Engine clkEng;
+            clkEng.prepare(48000.0);
+            Patch pc = makeInitPatch(0);
+            pc.set(ParamId::VcfCutoff, 64); pc.set(ParamId::VcfKeytrack, 0); pc.set(ParamId::Env1Amount, 0);
+            pc.set(ParamId::Lfo2ClockSync, 3); pc.set(ParamId::Lfo2Wave, 5);
+            pc.set(ParamId::Lfo2Dest, 7); pc.set(ParamId::Lfo2Depth, 80);
+            clkEng.loadPatch(pc, true);
+            clkEng.noteOn(48, 100);
+            clkEng.onMidiClockStart();
+            std::vector<float> bl(1024), br(1024);
+            double prevFc = 0.0;
+            int clkBeatChanges = 0;
+            constexpr int kTicksPerBeat = 24;
+            const double samplesPerTick = 48000.0 * 60.0 / (119.5 * double(kTicksPerBeat));
+            double tickSampleAcc = 0.0;
+            int totalRendered = 0;
+            for (int beat = 0; beat < 5; ++beat) {
+                for (int t = 0; t < kTicksPerBeat; ++t) {
+                    tickSampleAcc += samplesPerTick;
+                    const int target = int(std::llround(tickSampleAcc));
+                    const int step = std::max(1, target - totalRendered);
+                    clkEng.processBlock(bl.data(), br.data(), nullptr, std::min(step, int(bl.size())), 1.0f);
+                    totalRendered += std::min(step, int(bl.size()));
+                    clkEng.onMidiClockTick();
+                }
+                clkEng.processBlock(bl.data(), br.data(), nullptr, 16, 1.0f);
+                totalRendered += 16;
+                const double fc = clkEng.lastCutoffHz();
+                if (beat > 0 && std::abs(fc - prevFc) > 1.0) ++clkBeatChanges;
+                prevFc = fc;
+            }
+            check(clkBeatChanges == 4,
+                  "MIDI-clock-synced LFO 2 Random (S&H) updates on every beat at 119.5 BPM");
+
+            // Engine integration: (b) setHostTransport() jumping across integer beat boundaries from 0.98 -> 1.00.
+            Atc1Engine hostEng;
+            hostEng.prepare(48000.0);
+            hostEng.loadPatch(pc, true);
+            hostEng.noteOn(48, 100);
+            int hostBeatChanges = 0;
+            double prevHostFc = 0.0;
+            for (int beat = 0; beat < 5; ++beat) {
+                hostEng.setHostTransport(true, double(beat), 120.0);
+                hostEng.processBlock(bl.data(), br.data(), nullptr, 16, 1.0f);
+                const double fc = hostEng.lastCutoffHz();
+                if (beat > 0 && std::abs(fc - prevHostFc) > 1.0) ++hostBeatChanges;
+                prevHostFc = fc;
+                hostEng.setHostTransport(true, double(beat) + 0.98, 120.0);
+                hostEng.processBlock(bl.data(), br.data(), nullptr, 128, 1.0f);
+            }
+            check(hostBeatChanges == 4,
+                  "Host-transport-synced LFO 2 Random (S&H) updates on every beat boundary");
+        }
+
+        // Regression (ATC1-004): hard-sync OSC 2 triangle ASR at f1=1760 Hz, ratios 3.0 & 4.0 (48 kHz).
+        {
+            const double triAsr3 = syncAsrDb(93, 1760.0, 19, true, false);
+            const double triAsr4 = syncAsrDb(93, 1760.0, 24, true, false);
+            std::printf("  Hard-sync Tri ASR @ 1760 Hz: ratio~3=%.2f dB, ratio=4=%.2f dB\n", triAsr3, triAsr4);
+            check(triAsr3 < -42.0 && triAsr4 < -41.0,
+                  "Hard-sync OSC 2 Triangle ASR suppressed below -42/-41 dB at f1=1760 Hz");
         }
     }
 
