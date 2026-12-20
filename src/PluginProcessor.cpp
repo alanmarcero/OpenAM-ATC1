@@ -1584,6 +1584,7 @@ void OpenAMAtc1Processor::setTestStorageFolder(const juce::File& folder) {
         const juce::ScopedLock sl(bankMutex_);
         testStorageFolder_ = folder;
     }
+    patchManager_.setDatabaseFile(folder.getChildFile("patch-db.json"));
     reloadUserBank();
 }
 
@@ -1592,10 +1593,8 @@ void OpenAMAtc1Processor::reloadUserBank() {
     std::vector<atc1::Patch> loaded;
 
     if (dir.isDirectory()) {
-        auto files = dir.findChildFiles(juce::File::findFiles, false, "*.atc1;*.syx;*.mid");
-        std::sort(files.begin(), files.end(), [](const juce::File& a, const juce::File& b) {
-            return a.getFileName().compareNatural(b.getFileName()) < 0;
-        });
+        const auto files = suite::PatchBankManager::collectPatchFiles(
+            dir, ".atc1;.syx;.mid", patchManager_.zipCacheDirectory(), true);
 
         for (const auto& f : files) {
             const auto baseName = f.getFileNameWithoutExtension();
@@ -1626,8 +1625,165 @@ void OpenAMAtc1Processor::reloadUserBank() {
     }
 
     publishAudioUserBank(loaded);
-    const juce::ScopedLock sl(bankMutex_);
-    userBank_ = std::move(loaded);
+    {
+        const juce::ScopedLock sl(bankMutex_);
+        userBank_ = std::move(loaded);
+    }
+    rebuildPatchManagerBanks();
+}
+
+void OpenAMAtc1Processor::rebuildPatchManagerBanks() {
+    std::vector<suite::BankRecord> recs;
+    std::map<juce::String, std::vector<atc1::Patch>> extPatches;
+    const auto storageDir = getStorageFolder();
+    const auto zipCache = patchManager_.zipCacheDirectory();
+
+    {
+        const juce::ScopedLock sl(bankMutex_);
+        for (int b = 0; b < kFactoryBankCount; ++b) {
+            suite::BankRecord br;
+            br.id = "atc1_factory_" + juce::String(b);
+            br.name = getBankName(b);
+            br.kind = suite::BankKind::Factory;
+            br.readOnly = true;
+            br.originalIndex = b;
+            br.patches.reserve(atc1::kBankPatchCount);
+            for (size_t s = 0; s < atc1::kBankPatchCount; ++s) {
+                const auto& p = factoryBanks_[static_cast<size_t>(b)][s];
+                suite::PatchRecord pr;
+                pr.uri = br.id + "::" + juce::String(static_cast<int>(s));
+                pr.bankId = br.id;
+                pr.bankIndex = b;
+                pr.slotIndex = static_cast<int>(s);
+                pr.name = juce::String(p.name).trim();
+                if (pr.name.isEmpty())
+                    pr.name = "Patch " + juce::String(static_cast<int>(s) + 1).paddedLeft('0', 3);
+                pr.stdCategory = suite::mapNativeCategoryToStandard({}, pr.name);
+                pr.contentHash = suite::fnv1a64(p.raw.data(), p.raw.size());
+                pr.readOnly = true;
+                br.patches.push_back(std::move(pr));
+            }
+            recs.push_back(std::move(br));
+        }
+
+        suite::BankRecord ub;
+        ub.id = "atc1_user";
+        ub.name = "User Bank";
+        ub.kind = suite::BankKind::User;
+        ub.readOnly = false;
+        ub.originalIndex = kUserBankIndex;
+        ub.folderPath = storageDir;
+        ub.patches.reserve(userBank_.size());
+        for (size_t s = 0; s < userBank_.size(); ++s) {
+            const auto& p = userBank_[s];
+            suite::PatchRecord pr;
+            pr.uri = ub.id + "::" + juce::String(static_cast<int>(s));
+            pr.bankId = ub.id;
+            pr.bankIndex = kUserBankIndex;
+            pr.slotIndex = static_cast<int>(s);
+            pr.name = juce::String(p.name).trim();
+            if (pr.name.isEmpty())
+                pr.name = "User " + juce::String(static_cast<int>(s) + 1).paddedLeft('0', 3);
+            pr.stdCategory = suite::mapNativeCategoryToStandard({}, pr.name);
+            pr.contentHash = suite::fnv1a64(p.raw.data(), p.raw.size());
+            pr.readOnly = false;
+            ub.patches.push_back(std::move(pr));
+        }
+        recs.push_back(std::move(ub));
+    }
+
+    int nextIdx = kTotalBanks;
+    for (const auto& src : patchManager_.externalSources()) {
+        if (!src.enabled) continue;
+        const juce::File target(src.path);
+        if (!target.exists()) continue;
+        const auto files = suite::PatchBankManager::collectPatchFiles(target, ".atc1;.syx;.mid", zipCache, true);
+        suite::BankRecord br;
+        br.id = "ext_" + src.id;
+        br.name = target.getFileNameWithoutExtension();
+        br.kind = suite::BankKind::User;
+        br.readOnly = true;
+        br.originalIndex = nextIdx;
+        br.folderPath = target;
+        std::vector<atc1::Patch> loaded;
+        for (const auto& f : files) {
+            const auto baseName = f.getFileNameWithoutExtension();
+            if (f.hasFileExtension(".atc1")) {
+                atc1::Patch nativePatch;
+                if (loadNativePresetXml(f.loadFileAsString(), baseName, nativePatch)) {
+                    const int slot = static_cast<int>(loaded.size());
+                    suite::PatchRecord pr;
+                    pr.uri = br.id + "::" + juce::String(slot);
+                    pr.bankId = br.id;
+                    pr.bankIndex = nextIdx;
+                    pr.slotIndex = slot;
+                    pr.name = juce::String(nativePatch.name).trim();
+                    pr.stdCategory = suite::mapNativeCategoryToStandard({}, pr.name);
+                    pr.contentHash = suite::fnv1a64(nativePatch.raw.data(), nativePatch.raw.size());
+                    pr.readOnly = true;
+                    pr.sourceFile = f;
+                    loaded.push_back(std::move(nativePatch));
+                    br.patches.push_back(std::move(pr));
+                }
+                continue;
+            }
+            juce::MemoryBlock mb;
+            if (!f.loadFileAsData(mb) || mb.isEmpty()) continue;
+            std::vector<atc1::Patch> patches;
+            atc1::loadSyxOrMidBuffer(static_cast<const uint8_t*>(mb.getData()), mb.getSize(), patches);
+            for (size_t i = 0; i < patches.size(); ++i) {
+                const int slot = static_cast<int>(loaded.size());
+                patches[i].name = (patches.size() == 1)
+                    ? baseName.toStdString()
+                    : (baseName.toStdString() + " #" + std::to_string(i + 1));
+                suite::PatchRecord pr;
+                pr.uri = br.id + "::" + juce::String(slot);
+                pr.bankId = br.id;
+                pr.bankIndex = nextIdx;
+                pr.slotIndex = slot;
+                pr.name = juce::String(patches[i].name);
+                pr.stdCategory = suite::mapNativeCategoryToStandard({}, pr.name);
+                pr.contentHash = suite::fnv1a64(patches[i].raw.data(), patches[i].raw.size());
+                pr.readOnly = true;
+                pr.sourceFile = f;
+                loaded.push_back(std::move(patches[i]));
+                br.patches.push_back(std::move(pr));
+            }
+        }
+        extPatches[br.id] = std::move(loaded);
+        recs.push_back(std::move(br));
+        ++nextIdx;
+    }
+
+    {
+        const juce::ScopedLock sl(bankMutex_);
+        externalBankPatches_ = std::move(extPatches);
+    }
+    patchManager_.setBanks(std::move(recs));
+}
+
+bool OpenAMAtc1Processor::loadPatchRecord(const suite::PatchRecord& rec) {
+    if (rec.bankIndex >= 0 && rec.bankIndex < kTotalBanks && rec.slotIndex >= 0) {
+        uiSelectProgram(rec.bankIndex, rec.slotIndex);
+        return true;
+    }
+    atc1::Patch chosen;
+    bool found = false;
+    {
+        const juce::ScopedLock sl(bankMutex_);
+        const auto it = externalBankPatches_.find(rec.bankId);
+        if (it != externalBankPatches_.end()
+            && rec.slotIndex >= 0
+            && static_cast<size_t>(rec.slotIndex) < it->second.size()) {
+            chosen = it->second[static_cast<size_t>(rec.slotIndex)];
+            found = true;
+        }
+    }
+    if (!found) return false;
+    applyPatchToState(chosen, activeBank_.load(std::memory_order_relaxed),
+                      activeSlot_.load(std::memory_order_relaxed),
+                      juce::String(chosen.name), true, false);
+    return true;
 }
 
 bool OpenAMAtc1Processor::loadSysexBytes(const uint8_t* data, size_t len, bool respectLocks) {

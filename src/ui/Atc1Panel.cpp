@@ -121,8 +121,9 @@ void Atc1Panel::buildGeometry() {
     // Top slim utility bar (y = 0..44).
     bankBtnRect_      = { 154.0f, 8.0f, 162.0f, 28.0f };
     prevBtnRect_      = { 322.0f, 8.0f, 28.0f, 28.0f };
-    patchBannerRect_  = { 354.0f, 8.0f, 304.0f, 28.0f };
-    nextBtnRect_      = { 662.0f, 8.0f, 28.0f, 28.0f };
+    patchBannerRect_  = { 354.0f, 8.0f, 266.0f, 28.0f };
+    nextBtnRect_      = { 624.0f, 8.0f, 28.0f, 28.0f };
+    browseBtnRect_    = { 658.0f, 8.0f, 72.0f, 28.0f };
     importBtnRect_    = { 736.0f, 8.0f, 96.0f, 28.0f };
     saveBtnRect_      = { 838.0f, 8.0f, 92.0f, 28.0f };
     panicBtnRect_     = { 936.0f, 8.0f, 94.0f, 28.0f };
@@ -703,7 +704,9 @@ void Atc1Panel::paintTopBar(juce::Graphics& g) const {
     g.drawText(snap_.patchName, patchBannerRect_.withTrimmedLeft(72.0f).withTrimmedRight(8.0f),
                juce::Justification::centredLeft, true);
 
-    // Action pills: IMPORT .SYX | SAVE .SYX | MIDI PANIC | EDITOR + vector chevron.
+    // Action pills: BROWSER | IMPORT .SYX | SAVE .SYX | MIDI PANIC | EDITOR + vector chevron.
+    drawBarBtn(browseBtnRect_, "BROWSE", sectionColour(atc1::SectionId::Yellow),
+               patchBrowser_ != nullptr && patchBrowser_->isVisible());
     drawBarBtn(importBtnRect_, "IMPORT .SYX", sectionColour(atc1::SectionId::Blue), false);
     drawBarBtn(saveBtnRect_, "SAVE .SYX", sectionColour(atc1::SectionId::SageGreen), false);
     drawBarBtn(panicBtnRect_, "MIDI PANIC", sectionColour(atc1::SectionId::CoralRed), false);
@@ -1049,6 +1052,10 @@ void Atc1Panel::paint(juce::Graphics& g) {
 }
 
 void Atc1Panel::resized() {
+    if (patchBrowser_ != nullptr) {
+        const int topPx = juce::roundToInt(kTopBarH * uiScale());
+        patchBrowser_->setBounds(getLocalBounds().withTrimmedTop(topPx));
+    }
     repaint();
 }
 
@@ -1287,6 +1294,76 @@ void Atc1Panel::openSaveExportMenu() {
         });
 }
 
+void Atc1Panel::togglePatchBrowser() {
+    if (patchBrowser_ == nullptr) {
+        suite::PatchBrowserComponent::Callbacks cb;
+        cb.onLoadPatch = [this](const suite::PatchRecord& r) {
+            processor_.loadPatchRecord(r);
+            refreshSnapshot();
+        };
+        cb.onAutoAudition = [this]() {
+            const uint64_t gen = ++auditionGen_;
+            processor_.uiNoteOn(60, 100);
+            juce::Timer::callAfterDelay(260, [safe = juce::Component::SafePointer<Atc1Panel>(this), gen]() {
+                if (safe == nullptr || safe->auditionGen_ != gen) return;
+                safe->processor_.uiNoteOff(60);
+            });
+        };
+        cb.onStopAudition = [this]() {
+            ++auditionGen_;
+            processor_.uiPanic();
+        };
+        cb.onSavePatch = [this](const juce::String& name, const juce::String&) {
+            processor_.saveCurrentToUserBank(name);
+            if (patchBrowser_ != nullptr) patchBrowser_->reload();
+            refreshSnapshot();
+        };
+        cb.onSavePatchAs = cb.onSavePatch;
+        cb.onInitPatch = [this]() {
+            processor_.uiInitPatch();
+            refreshSnapshot();
+        };
+        cb.onMutatePatch = [this](float amt) {
+            if (amt >= 0.99f) {
+                processor_.uiRandomizePatch(juce::Time::getMillisecondCounter());
+            } else {
+                suite::PatchBankManager::mutateApvtsParameters(
+                    processor_.apvts(), std::clamp(amt, 0.05f, 1.0f),
+                    [this](const juce::String& id) { return processor_.midiCc().isLocked(id); },
+                    [](const juce::String& id) { return id == "master_gain"; },
+                    juce::Time::getMillisecondCounter());
+            }
+            refreshSnapshot();
+        };
+        cb.onImportFiles = [this]() { triggerImportDialog(); };
+        cb.onExportSyx = [this]() { triggerExportDialog(); };
+        cb.onRescan = [this]() {
+            processor_.reloadUserBank();
+            refreshSnapshot();
+        };
+        cb.onClose = [this]() { repaint(); };
+
+        patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(processor_.patchManager(), std::move(cb));
+        suite::ToolbarTheme th;
+        th.accent = sectionColour(atc1::SectionId::Orange);
+        patchBrowser_->setTheme(th);
+        addChildComponent(*patchBrowser_);
+    }
+    const bool show = !patchBrowser_->isVisible();
+    if (show) {
+        processor_.rebuildPatchManagerBanks();
+        patchBrowser_->reload();
+        const int topPx = juce::roundToInt(kTopBarH * uiScale());
+        patchBrowser_->setBounds(getLocalBounds().withTrimmedTop(topPx));
+    }
+    patchBrowser_->setVisible(show);
+    if (show) {
+        patchBrowser_->toFront(true);
+        patchBrowser_->focusSearchBox();
+    }
+    repaint();
+}
+
 void Atc1Panel::triggerSaveNativeDialog() {
     const auto dir = processor_.getStorageFolder();
     dir.createDirectory();
@@ -1493,6 +1570,7 @@ void Atc1Panel::mouseDown(const juce::MouseEvent& e) {
             refreshSnapshot();
             return;
         }
+        if (browseBtnRect_.contains(pt)) { togglePatchBrowser(); return; }
         if (importBtnRect_.contains(pt)) { triggerImportDialog(); return; }
         if (saveBtnRect_.contains(pt)) { openSaveExportMenu(); return; }
         if (panicBtnRect_.contains(pt)) {

@@ -8,10 +8,12 @@
 #include "Atc1Engine.h"
 #include "Atc1Sysex.h"
 #include "suite/MidiCcMapping.h"
+#include "suite/PatchBankManager.h"
 
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -138,6 +140,9 @@ public:
     bool exportCurrentBankSysex(const juce::File& file, juce::String& outCaveat);
     bool hasHardwareSysexCaveats(juce::String& outNote) const;
     void reloadUserBank();
+    void rebuildPatchManagerBanks();
+    bool loadPatchRecord(const suite::PatchRecord& rec);
+    suite::PatchBankManager& patchManager() { return patchManager_; }
     void reconcilePendingAudioChanges() const;
 
     // Test & storage hooks (overridable in headless tests so ~/Documents is never touched).
@@ -293,6 +298,8 @@ private:
     std::array<std::array<atc1::Patch, atc1::kBankPatchCount>, kFactoryBankCount> factoryBanks_{};
     mutable juce::CriticalSection bankMutex_;
     std::vector<atc1::Patch> userBank_;
+    std::map<juce::String, std::vector<atc1::Patch>> externalBankPatches_;
+    suite::PatchBankManager patchManager_{ "OpenAM-ATC1" };
     atc1::Patch currentPatch_{};
     std::array<int, atc1::kParamCount> editBaseParams_{};
     juce::String currentPatchName_{ "Init Patch" };

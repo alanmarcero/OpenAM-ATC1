@@ -4,11 +4,13 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "../PluginProcessor.h"
+#include "../suite/PatchBrowserComponent.h"
 #include "Atc1Look.h"
 #include "Atc1EditorDeck.h"
 
 #include <array>
 #include <functional>
+#include <memory>
 
 namespace atc1ui {
 
@@ -120,6 +122,7 @@ private:
     void openBankMenu();
     void openPatchMenu(juce::Rectangle<float> logicalAnchor);
     void openSaveExportMenu();
+    void togglePatchBrowser();
     void triggerSaveNativeDialog();
     void triggerImportDialog();
     void triggerExportDialog();
@@ -150,6 +153,7 @@ private:
     juce::Rectangle<float> prevBtnRect_;
     juce::Rectangle<float> patchBannerRect_;
     juce::Rectangle<float> nextBtnRect_;
+    juce::Rectangle<float> browseBtnRect_;
     juce::Rectangle<float> importBtnRect_;
     juce::Rectangle<float> saveBtnRect_;
     juce::Rectangle<float> panicBtnRect_;
@@ -201,6 +205,8 @@ private:
 
     // Active 1:1 JUCE parameter gesture guard.
     juce::RangedAudioParameter* activeGestureParam_ = nullptr;
+    std::unique_ptr<suite::PatchBrowserComponent> patchBrowser_;
+    uint64_t auditionGen_ = 0;
 
     // Clean 25-key 1:1 QWERTY state (C3..C5, MIDI 48..72, excluding ',').
     static constexpr size_t kQwertyCount = 25;
