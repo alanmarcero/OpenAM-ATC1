@@ -332,8 +332,13 @@ private:
     void snapVoiceSmoothers();
     void updateHeldMasks();
 
-    double processOneSample(double extSample);
+    double processOneSample(double extSample, double masterGain = 1.0);
 
+    double masterGainCur_ = -1.0;
+    double masterGainTarget_ = 1.0;
+    double masterGainStep_ = 0.0;
+    int masterGainLen_ = 240;
+    int masterGainLeft_ = 0;
     double sampleRate_ = 48000.0;
     double noiseSrScale_ = 1.0;
     double noiseLpAlpha_ = 0.8;

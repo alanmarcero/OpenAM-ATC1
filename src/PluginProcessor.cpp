@@ -283,7 +283,10 @@ void OpenAMAtc1Processor::pushCommand(UiCommand cmd) {
     }
     if (scope.blockSize2 > 0) {
         cmdBuffer_[static_cast<size_t>(scope.startIndex2)] = cmd;
+        return;
     }
+    // Queue full: flag audio thread to panic so a dropped note-off never leaves a stuck note.
+    cmdDropped_.store(true, std::memory_order_release);
 }
 
 void OpenAMAtc1Processor::enqueueAudioPatch(const atc1::Patch& patch, bool resetEnvs, uint64_t uiEpoch) {
@@ -747,8 +750,26 @@ void OpenAMAtc1Processor::syncEffectiveParamsToEngine() {
     }
 }
 
+void OpenAMAtc1Processor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {
+    if (!bypassed_) {
+        engine_.resetAllControllers();
+        engine_.allNotesOff();
+        bypassed_ = true;
+    }
+    buffer.clear();
+}
+
 void OpenAMAtc1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
     juce::ScopedNoDenormals noDenormals;
+    bypassed_ = false;
+    if (cmdDropped_.exchange(false, std::memory_order_acq_rel)) {
+        engine_.panic();
+    }
+    const int curMidiCh = engine_.getParam(atc1::ParamId::MidiChannel);
+    if (curMidiCh != lastMidiChannel_) {
+        lastMidiChannel_ = curMidiCh;
+        engine_.allNotesOff();
+    }
 
     const int numSamples = buffer.getNumSamples();
     const int numOutCh = getTotalNumOutputChannels();

@@ -78,6 +78,7 @@ public:
     void reset() override;
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) override;
+    void processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) override;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -243,6 +244,9 @@ private:
     static constexpr int kCmdRingCapacity = 256;
     juce::AbstractFifo cmdFifo_{ kCmdRingCapacity };
     std::array<UiCommand, kCmdRingCapacity> cmdBuffer_{};
+    std::atomic<bool> cmdDropped_{ false };
+    bool bypassed_ = false;
+    int lastMidiChannel_ = 0;
 
     // Non-blocking SpinLock handoff for full patch swaps into audio thread.
     juce::SpinLock pendingPatchLock_;

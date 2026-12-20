@@ -144,6 +144,7 @@ void Atc1Engine::prepare(double sampleRate) {
     // estimate: TB-303 CC 119 leaky-capacitor "wow" decay time constant (180 ms).
     accentWowAlpha_ = 1.0 - std::exp(-1.0 / (0.18 * sampleRate_));
     outHpCoeff_ = std::exp(-2.0 * kPi * 4.7 / sampleRate_);
+    masterGainLen_ = std::max(1, static_cast<int>(std::lround(sampleRate_ * 0.005)));
     reset();
 }
 
@@ -161,6 +162,8 @@ void Atc1Engine::snapVoiceSmoothers() {
 
 void Atc1Engine::reset() {
     filters_.reset();
+    masterGainCur_ = -1.0;
+    masterGainLeft_ = 0;
     env1_.reset();
     env2_.reset();
     env3_.reset();
@@ -499,7 +502,7 @@ void Atc1Engine::updateHeldMasks() {
     heldMaskHi_ = hi;
 }
 
-double Atc1Engine::processOneSample(double extSample) {
+double Atc1Engine::processOneSample(double extSample, double masterGain) {
     // 1. Smooth real-time performance controllers & voice parameters (zipper-free).
     pitchBendSmooth_ += (pitchBendTarget_ - pitchBendSmooth_) * ctrlSmoothCoeff_;
     modWheelSmooth_ += (modWheelTarget_ - modWheelSmooth_) * ctrlSmoothCoeff_;
@@ -869,10 +872,10 @@ double Atc1Engine::processOneSample(double extSample) {
     const auto cutoffFn = [hasXmodVcf, baseCutoffHz, baseCutoffParam, xmodVcfScale](double xmodS) noexcept {
         return hasXmodVcf ? cutoffParamToHz(baseCutoffParam + xmodS * xmodVcfScale) : baseCutoffHz;
     };
-    // estimate: LM13600N OTA differential-input soft saturation + strict <= 0.0 dBFS safety ceiling.
-    const auto postFn = [vcaGain](double yf) noexcept {
+    // estimate: LM13600N OTA differential-input soft saturation + oversampled masterGain ceiling.
+    const auto postFn = [vcaGain, masterGain](double yf) noexcept {
         const double vcaIn = 1.35 * fastTanh(yf * (1.0 / 1.35));
-        const double vcaOut = vcaIn * vcaGain;
+        const double vcaOut = vcaIn * vcaGain * masterGain;
         return (vcaOut == 0.0) ? 0.0 : (0.94 * fastTanh(vcaOut * (1.0 / 0.94)));
     };
 
@@ -888,11 +891,26 @@ double Atc1Engine::processOneSample(double extSample) {
 }
 
 void Atc1Engine::processBlock(float* outL, float* outR, const float* extIn, int numSamples, float masterGain) {
-    const double gain = std::clamp(std::isfinite(masterGain) ? double(masterGain) : 0.0, 0.0, 2.0);
+    const double targetGain = std::clamp(std::isfinite(masterGain) ? double(masterGain) : 0.0, 0.0, 2.0);
     for (int i = 0; i < numSamples; ++i) {
+        if (masterGainCur_ < 0.0) {
+            masterGainCur_ = masterGainTarget_ = targetGain;
+            masterGainLeft_ = 0;
+        } else if (std::fabs(targetGain - masterGainTarget_) > 0.0) {
+            masterGainTarget_ = targetGain;
+            masterGainStep_ = (masterGainTarget_ - masterGainCur_) / double(masterGainLen_);
+            masterGainLeft_ = masterGainLen_;
+        }
+        if (masterGainLeft_ > 0)
+            masterGainCur_ = (--masterGainLeft_ > 0) ? (masterGainCur_ + masterGainStep_) : masterGainTarget_;
+
         const double ext = (extIn != nullptr && std::isfinite(extIn[i])) ? double(extIn[i]) : 0.0;
-        const double sample = processOneSample(ext) * gain;
-        const float clamped = std::isfinite(sample) ? static_cast<float>(std::clamp(sample, -0.995, 0.995)) : 0.0f;
+        const double sample = processOneSample(ext, masterGainCur_);
+        const double safe = std::isfinite(sample) ? sample : 0.0;
+        // Soft knee only catches rare sub-10 Hz HPF overshoots above 0.96; masterGain saturation is already oversampled.
+        const double absS = std::abs(safe);
+        const float clamped = static_cast<float>(
+            absS <= 0.96 ? safe : std::copysign(0.96 + 0.035 * fastTanh((absS - 0.96) * (1.0 / 0.035)), safe));
         if (outL != nullptr) outL[i] = clamped;
         if (outR != nullptr) outR[i] = clamped;
         scope_[scopeWriteIdx_] = clamped;
