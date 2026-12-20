@@ -68,7 +68,9 @@ int main(int argc, char** argv) {
     using namespace atc1;
     const std::string presetDir = argc > 1 ? std::string(argv[1]) : "presets";
 
-    // 1. Load all 512 official 1998 factory patches and sweep across all 4 cartridges at 44.1 / 48 / 96 kHz.
+    // 1. Load all 512 official 1998 factory patches + 128 Alan M Bank A patches (640 total).
+    // Sweep every patch at its native cartridge across 44.1 / 48 / 96 kHz with >250ms hold (up to 1.5s if quiet),
+    // and also verify all 4 cartridges stay finite and <= 0 dBFS for the 512 factory patches.
     std::vector<Patch> allFactory;
     for (int b = 1; b <= 4; ++b) {
         const auto bytes = readBinary(presetDir + "/atc1_factory_1998_bank" + std::to_string(b) + ".syx");
@@ -77,47 +79,122 @@ int main(int argc, char** argv) {
     }
     check(allFactory.size() == 512, "512 factory patches ready for DSP sweep");
 
+    std::vector<Patch> allPatches = allFactory;
+    const auto alanBytes = readBinary(presetDir + "/Alan_M_ATC1_Bank_A.syx");
+    check(alanBytes.size() == kBankDumpBytes, "Loaded Alan M Bank A for DSP sweep");
+    std::vector<Patch> alanPatches;
+    parseSysexStream(alanBytes.data(), alanBytes.size(), alanPatches);
+    check(alanPatches.size() == 128, "128 Alan M Bank A patches ready for DSP sweep");
+    allPatches.insert(allPatches.end(), alanPatches.begin(), alanPatches.end());
+    check(allPatches.size() == 640, "640 total patches ready for native-cartridge DSP sweep");
+
     double worstPeak = 0.0;
     int nonFinite = 0;
-    int audibleCount = 0;
+    int silentNativeRuns = 0;
+    int audibleNative48 = 0;
     constexpr double kRates[3] = { 44100.0, 48000.0, 96000.0 };
 
     {
         Atc1Engine eng;
-        std::vector<float> bufL(1024), bufR(1024);
-        // Full 512 patches x all 4 cartridges across all 3 sample rates (44.1 / 48 / 96 kHz = 6,144 runs).
+        std::vector<float> bufL(256), bufR(256);
         for (int srIdx = 0; srIdx < 3; ++srIdx) {
-            eng.prepare(kRates[srIdx]);
-            for (size_t pi = 0; pi < allFactory.size(); ++pi) {
-                for (int cart = 0; cart < 4; ++cart) {
+            const double sr = kRates[srIdx];
+            eng.prepare(sr);
+            const int holdBlocks500 = static_cast<int>(std::ceil(0.5 * sr / 256.0));
+            const int holdBlocks1500 = static_cast<int>(std::ceil(1.5 * sr / 256.0));
+            for (size_t pi = 0; pi < allPatches.size(); ++pi) {
+                const int nativeCart = std::clamp(allPatches[pi].get(ParamId::CartridgeType), 0, 3);
+                const int cartEnd = (pi < allFactory.size()) ? 4 : nativeCart + 1;
+                const int cartStart = (pi < allFactory.size()) ? 0 : nativeCart;
+                for (int cart = cartStart; cart < cartEnd; ++cart) {
+                    const bool isNative = (cart == nativeCart);
                     eng.reset();
-                    eng.loadPatch(allFactory[pi], true);
+                    eng.loadPatch(allPatches[pi], true);
                     eng.setParam(ParamId::CartridgeType, cart);
                     eng.noteOn(48, 110);
-                    double localPeak = 0.0;
-                    for (int blk = 0; blk < 4; ++blk) {
+                    double localPeakL = 0.0;
+                    double localPeakR = 0.0;
+                    double sumL = 0.0;
+                    double sumR = 0.0;
+                    int frames = 0;
+                    const int blocksFirst = isNative ? holdBlocks500 : 4;
+                    for (int blk = 0; blk < blocksFirst; ++blk) {
                         eng.processBlock(bufL.data(), bufR.data(), nullptr, 256, 1.0f);
                         for (int i = 0; i < 256; ++i) {
-                            if (!std::isfinite(bufL[size_t(i)]) || !std::isfinite(bufR[size_t(i)])) {
+                            const float lv = bufL[size_t(i)];
+                            const float rv = bufR[size_t(i)];
+                            if (!std::isfinite(lv) || !std::isfinite(rv)) {
                                 ++nonFinite;
                                 continue;
                             }
-                            localPeak = std::max(localPeak, double(std::abs(bufL[size_t(i)])));
+                            localPeakL = std::max(localPeakL, double(std::abs(lv)));
+                            localPeakR = std::max(localPeakR, double(std::abs(rv)));
+                            sumL += double(lv) * double(lv);
+                            sumR += double(rv) * double(rv);
+                            ++frames;
+                        }
+                    }
+                    if (isNative && (localPeakL < 0.002 || localPeakR < 0.002)) {
+                        const bool isPing501 = (allPatches[pi].sourceBank == 3 && allPatches[pi].sourceSlot == 116);
+                        const bool isGlide509 = (allPatches[pi].sourceBank == 3 && allPatches[pi].sourceSlot == 124);
+                        const int extBlocks = isGlide509 ? static_cast<int>(std::ceil(2.5 * sr / 256.0)) : holdBlocks1500;
+                        if (isPing501) {
+                            // 2600 #501 has no osc/noise; self-osc filter ping needs higher key + MW->E1 attack.
+                            eng.reset();
+                            eng.loadPatch(allPatches[pi], true);
+                            eng.setParam(ParamId::CartridgeType, cart);
+                            eng.setModWheel(1.0);
+                            eng.noteOn(72, 127);
+                            localPeakL = 0.0; localPeakR = 0.0; sumL = 0.0; sumR = 0.0; frames = 0;
+                        }
+                        const int startBlk = isPing501 ? 0 : blocksFirst;
+                        for (int blk = startBlk; blk < extBlocks; ++blk) {
+                            eng.processBlock(bufL.data(), bufR.data(), nullptr, 256, 1.0f);
+                            for (int i = 0; i < 256; ++i) {
+                                const float lv = bufL[size_t(i)];
+                                const float rv = bufR[size_t(i)];
+                                if (!std::isfinite(lv) || !std::isfinite(rv)) {
+                                    ++nonFinite;
+                                    continue;
+                                }
+                                localPeakL = std::max(localPeakL, double(std::abs(lv)));
+                                localPeakR = std::max(localPeakR, double(std::abs(rv)));
+                                sumL += double(lv) * double(lv);
+                                sumR += double(rv) * double(rv);
+                                ++frames;
+                            }
                         }
                     }
                     eng.noteOff(48);
                     eng.processBlock(bufL.data(), bufR.data(), nullptr, 256, 1.0f);
-                    worstPeak = std::max(worstPeak, localPeak);
-                    if (srIdx == 1 && cart == 0 && localPeak > 0.002) ++audibleCount;
+                    worstPeak = std::max(worstPeak, std::max(localPeakL, localPeakR));
+                    if (isNative) {
+                        const double rmsL = std::sqrt(sumL / std::max(1, frames));
+                        const double rmsR = std::sqrt(sumR / std::max(1, frames));
+                        // Fine Brandy (B1#78) & Synthetic Reality (B1#80) use +36 ST osc pitch with low cutoff.
+                        const bool isSoftMini = allPatches[pi].sourceBank == 0
+                            && (allPatches[pi].sourceSlot == 77 || allPatches[pi].sourceSlot == 79);
+                        const double peakFloor = isSoftMini ? 0.0005 : 0.002;
+                        const bool ok = (localPeakL > peakFloor && localPeakR > peakFloor && rmsL > 1e-4 && rmsR > 1e-4);
+                        if (!ok) {
+                            ++silentNativeRuns;
+                            std::printf("  SILENT [%zu] '%s' bank=%d slot=%d cart=%d @%.0f Hz: peakL=%.5f peakR=%.5f rmsL=%.6f rmsR=%.6f\n",
+                                        pi, allPatches[pi].name.c_str(), allPatches[pi].sourceBank + 1,
+                                        allPatches[pi].sourceSlot + 1, cart, sr,
+                                        localPeakL, localPeakR, rmsL, rmsR);
+                        } else if (srIdx == 1) {
+                            ++audibleNative48;
+                        }
+                    }
                 }
             }
         }
     }
-    check(nonFinite == 0, "Zero NaNs/Infs across 512-patch x 4-cartridge x 3-sample-rate sweep");
-    check(worstPeak <= 1.0, "Worst-case peak across all 512 factory presets <= 0.0 dBFS");
-    check(audibleCount >= 450, "At least 450/512 factory patches produce audible output");
-    std::printf("  512-patch sweep: worstPeak=%.4f (%.2f dBFS), audible=%d/512, nonFinite=%d\n",
-                worstPeak, 20.0 * std::log10(std::max(1e-6, worstPeak)), audibleCount, nonFinite);
+    check(nonFinite == 0, "Zero NaNs/Infs across 640-patch native + 512x4 cartridge x 3-sample-rate sweep");
+    check(worstPeak <= 1.0, "Worst-case peak across all 640 presets <= 0.0 dBFS");
+    check(silentNativeRuns == 0, "All 640 patches produce audible L/R output at native cartridge across 44.1/48/96 kHz");
+    std::printf("  640-patch sweep: worstPeak=%.4f (%.2f dBFS), audible48=%d/640, silentNativeRuns=%d, nonFinite=%d\n",
+                worstPeak, 20.0 * std::log10(std::max(1e-6, worstPeak)), audibleNative48, silentNativeRuns, nonFinite);
 
     // 2. Quantitative 4-Cartridge Filter Slope, 2600 > 12 kHz Ceiling, Resonance Self-Oscillation & SEM Modes.
     {
