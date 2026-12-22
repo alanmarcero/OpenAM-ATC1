@@ -15,6 +15,7 @@ string(STRIP "${ATC1_VERSION}" ATC1_VERSION)
 project(OpenAMATC1 VERSION ${ATC1_VERSION} LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_compile_options($<$<AND:$<CXX_COMPILER_ID:MSVC>,$<COMPILE_LANGUAGE:CXX>>:/Zc:lambda>)
 
 # Must be set AFTER project() so MSVC is defined; allow build.ps1 xwin override.
 if(MSVC AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
