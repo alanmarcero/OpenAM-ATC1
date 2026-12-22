@@ -892,24 +892,26 @@ int main(int argc, char** argv) {
         }
 
         // Real-time CPU factor benchmark (5 seconds of audio per cartridge at 48 kHz).
-        Atc1Engine bench;
-        bench.prepare(48000.0);
-        std::vector<float> l(512), r(512);
-        constexpr int totalSamples = 240000; // 5 s
-        for (int cart = 0; cart < 4; ++cart) {
-            bench.reset();
-            bench.loadPatch(makeInitPatch(cart), true);
-            bench.noteOn(48, 110);
-            const auto t0 = std::chrono::steady_clock::now();
-            for (int n = 0; n < totalSamples; n += 512) {
-                bench.processBlock(l.data(), r.data(), nullptr, 512, 1.0f);
+        {
+            Atc1Engine bench;
+            bench.prepare(48000.0);
+            std::vector<float> l(512), r(512);
+            constexpr int totalSamples = 240000; // 5 s
+            for (int cart = 0; cart < 4; ++cart) {
+                bench.reset();
+                bench.loadPatch(makeInitPatch(cart), true);
+                bench.noteOn(48, 110);
+                const auto t0 = std::chrono::steady_clock::now();
+                for (int n = 0; n < totalSamples; n += 512) {
+                    bench.processBlock(l.data(), r.data(), nullptr, 512, 1.0f);
+                }
+                const auto t1 = std::chrono::steady_clock::now();
+                const double elapsedSec = std::chrono::duration<double>(t1 - t0).count();
+                const double cpuPct = (elapsedSec / 5.0) * 100.0;
+                std::printf("  CPU benchmark %s (5s @ 48 kHz): %.3fs wall (%.2f%% single-core real-time)\n",
+                            kCartridgeShort[size_t(cart)], elapsedSec, cpuPct);
+                check(cpuPct < 25.0, "Real-time CPU load comfortably under 25% of one core");
             }
-            const auto t1 = std::chrono::steady_clock::now();
-            const double elapsedSec = std::chrono::duration<double>(t1 - t0).count();
-            const double cpuPct = (elapsedSec / 5.0) * 100.0;
-            std::printf("  CPU benchmark %s (5s @ 48 kHz): %.3fs wall (%.2f%% single-core real-time)\n",
-                        kCartridgeShort[size_t(cart)], elapsedSec, cpuPct);
-            check(cpuPct < 25.0, "Real-time CPU load comfortably under 25% of one core");
         }
 
         // Regression: 4x polyphase half-band oversampler rejects 3rd-harmonic foldback (> 60 dB) and stays flat to 18 kHz
