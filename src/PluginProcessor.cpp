@@ -151,10 +151,12 @@ OpenAMAtc1Processor::OpenAMAtc1Processor()
     for (const auto& s : atc1::allParams()) {
         const size_t idx = static_cast<size_t>(s.id);
         rawParams_[idx] = apvts_.getRawParameterValue(s.apvtsId);
+        ccEntries_[idx] = midiCc_.findEntry(s.apvtsId);
         audioBaseParams_[idx] = s.defaultVal;
         lastAudioParams_[idx] = s.defaultVal;
     }
     masterGainParam_ = apvts_.getRawParameterValue("master_gain");
+    ccMasterGain_ = midiCc_.findEntry("master_gain");
 
     for (auto& pt : scopeAtomic_) {
         pt.store(0.0f, std::memory_order_relaxed);
@@ -740,7 +742,7 @@ void OpenAMAtc1Processor::syncEffectiveParamsToEngine() {
         }
         int eff = audioBaseParams_[i];
         float overrideVal = 0.0f;
-        if (midiCc_.tryGetOverride(raw, overrideVal)) {
+        if (MidiCcMapping::tryGetOverrideEntry(ccEntries_[i], overrideVal)) {
             eff = atc1::clampParam(sp, static_cast<int>(std::lround(overrideVal)));
         }
         if (eff != lastAudioParams_[i]) {
@@ -829,7 +831,9 @@ void OpenAMAtc1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     const bool hasExtIn = numInCh > 0 && !extInScratch_.empty();
     const float* inL = (hasExtIn && buffer.getNumChannels() > 0) ? buffer.getReadPointer(0) : nullptr;
     const float* inR = (hasExtIn && numInCh > 1 && buffer.getNumChannels() > 1) ? buffer.getReadPointer(1) : nullptr;
-    const float masterGain = masterGainParam_ != nullptr ? masterGainParam_->load(std::memory_order_relaxed) : 0.90f;
+    const float masterGain = ccMasterGain_ != nullptr
+        ? MidiCcMapping::valueForEntry(ccMasterGain_)
+        : (masterGainParam_ != nullptr ? masterGainParam_->load(std::memory_order_relaxed) : 0.90f);
 
     float* outL = (buffer.getNumChannels() > 0) ? buffer.getWritePointer(0) : nullptr;
     float* outR = (buffer.getNumChannels() > 1) ? buffer.getWritePointer(1) : nullptr;
@@ -1151,12 +1155,13 @@ OpenAMAtc1Processor::UiSnapshot OpenAMAtc1Processor::getUiSnapshot() const {
     UiSnapshot snap;
     for (size_t i = 0; i < atc1::kParamCount; ++i) {
         const auto& sp = atc1::allParams()[i];
-        const auto* raw = rawParams_[i];
-        const float eff = raw != nullptr ? midiCc_.valueFor(raw) : static_cast<float>(sp.defaultVal);
+        const float eff = ccEntries_[i] != nullptr ? MidiCcMapping::valueForEntry(ccEntries_[i]) : static_cast<float>(sp.defaultVal);
         snap.params[i] = atc1::clampParam(sp, static_cast<int>(std::lround(eff)));
-        snap.assignedCc[i] = midiCc_.assignment(sp.apvtsId);
+        snap.assignedCc[i] = ccEntries_[i] != nullptr ? ccEntries_[i]->binding.load().cc : -1;
     }
-    snap.masterGain = masterGainParam_ != nullptr ? masterGainParam_->load(std::memory_order_relaxed) : 0.90f;
+    snap.masterGain = ccMasterGain_ != nullptr
+        ? MidiCcMapping::valueForEntry(ccMasterGain_)
+        : (masterGainParam_ != nullptr ? masterGainParam_->load(std::memory_order_relaxed) : 0.90f);
     snap.activeBank = activeBank_.load(std::memory_order_relaxed);
     snap.activeSlot = activeSlot_.load(std::memory_order_relaxed);
     snap.bankPatchCount = getBankPatchCount(snap.activeBank);

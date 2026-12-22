@@ -1732,8 +1732,11 @@ void Atc1Panel::mouseDown(const juce::MouseEvent& e) {
         dragStartX_ = pt.x;
         const float trackX = accent303BarRect_.getX() + 90.0f;
         const float norm = std::clamp((pt.x - trackX) / 122.0f, 0.0f, 1.0f);
-        beginActiveParamGesture(atc1::spec(atc1::ParamId::Accent303).apvtsId);
+        const auto& sp = atc1::spec(atc1::ParamId::Accent303);
+        const int target = atc1::clampParam(sp, static_cast<int>(std::lround(sp.minVal + norm * (sp.maxVal - sp.minVal))));
+        beginActiveParamGesture(sp.apvtsId);
         setActiveParamNorm(norm);
+        processor_.uiTransmitParamCc(atc1::ParamId::Accent303, target);
         refreshSnapshot();
         return;
     }
@@ -1909,7 +1912,11 @@ void Atc1Panel::mouseDrag(const juce::MouseEvent& e) {
     if (dragMode_ == DragMode::Accent303Bar) {
         const float trackX = accent303BarRect_.getX() + 90.0f;
         const float norm = std::clamp((pt.x - trackX) / 122.0f, 0.0f, 1.0f);
+        const auto& sp = atc1::spec(atc1::ParamId::Accent303);
+        const int prev = snap_.paramValue(atc1::ParamId::Accent303);
+        const int target = atc1::clampParam(sp, static_cast<int>(std::lround(sp.minVal + norm * (sp.maxVal - sp.minVal))));
         setActiveParamNorm(norm);
+        if (target != prev) processor_.uiTransmitParamCc(atc1::ParamId::Accent303, target);
         refreshSnapshot();
         return;
     }

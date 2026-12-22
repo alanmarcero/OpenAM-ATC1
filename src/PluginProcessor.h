@@ -229,9 +229,11 @@ private:
     MidiCcMapping midiCc_;
 
     std::array<std::atomic<float>*, atc1::kParamCount> rawParams_{};
+    std::array<const MidiCcMapping::Entry*, atc1::kParamCount> ccEntries_{};
     std::array<int, atc1::kParamCount> audioBaseParams_{};
     std::array<int, atc1::kParamCount> lastAudioParams_{};
     std::atomic<float>* masterGainParam_ = nullptr;
+    const MidiCcMapping::Entry* ccMasterGain_ = nullptr;
 
     // Pure C++17 synth engine (audio thread owned after prepareToPlay).
     atc1::Atc1Engine engine_;

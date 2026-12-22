@@ -1116,7 +1116,7 @@ private:
         aw->addTextEditor("lsb", cur.second >= 0 ? juce::String(cur.second) : "0", "LSB (CC32, 0-127):");
         aw->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
         aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-        aw->enterModalState(true, juce::ModalCallbackFunction::create([this, bankId,
+        aw->enterModalState(true, juce::ModalCallbackFunction::create([bankId,
             safeAw = juce::Component::SafePointer<juce::AlertWindow>(aw),
             safe = juce::Component::SafePointer<PatchBrowserComponent>(this)](int res) {
             if (res != 1 || safe == nullptr || safeAw == nullptr)
@@ -1144,16 +1144,16 @@ private:
         aw->addTextEditor("name", "My Bank", "Bank Name:");
         aw->addButton("Create", 1, juce::KeyPress(juce::KeyPress::returnKey));
         aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-        aw->enterModalState(true, juce::ModalCallbackFunction::create([this,
+        aw->enterModalState(true, juce::ModalCallbackFunction::create([
             safeAw = juce::Component::SafePointer<juce::AlertWindow>(aw),
             safe = juce::Component::SafePointer<PatchBrowserComponent>(this)](int res) {
-            if (res != 1 || safe == nullptr || safeAw == nullptr || !cb_.onCreateUserBank)
+            if (res != 1 || safe == nullptr || safeAw == nullptr || !safe->cb_.onCreateUserBank)
                 return;
             const auto name = safeAw->getTextEditorContents("name").trim();
             if (name.isEmpty())
                 return;
-            cb_.onCreateUserBank(name);
-            reload();
+            safe->cb_.onCreateUserBank(name);
+            safe->reload();
         }), true);
     }
 
@@ -1170,16 +1170,16 @@ private:
         aw->addTextEditor("name", bank->name, "Name:");
         aw->addButton("Rename", 1, juce::KeyPress(juce::KeyPress::returnKey));
         aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-        aw->enterModalState(true, juce::ModalCallbackFunction::create([this, bankId,
+        aw->enterModalState(true, juce::ModalCallbackFunction::create([bankId,
             safeAw = juce::Component::SafePointer<juce::AlertWindow>(aw),
             safe = juce::Component::SafePointer<PatchBrowserComponent>(this)](int res) {
-            if (res != 1 || safe == nullptr || safeAw == nullptr || !cb_.onRenameUserBank)
+            if (res != 1 || safe == nullptr || safeAw == nullptr || !safe->cb_.onRenameUserBank)
                 return;
             const auto name = safeAw->getTextEditorContents("name").trim();
             if (name.isEmpty())
                 return;
-            cb_.onRenameUserBank(bankId, name);
-            reload();
+            safe->cb_.onRenameUserBank(bankId, name);
+            safe->reload();
         }), true);
     }
 
