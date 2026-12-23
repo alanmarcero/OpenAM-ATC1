@@ -4,7 +4,9 @@
 
 ![OpenAM-ATC1 Expanded View](docs/screenshots/preview.png)
 
-**OpenAM-ATC1** is a cross-platform JUCE 8 monophonic analog synthesizer plugin (**Windows VST3 + Standalone `.exe`**, **macOS Universal `arm64;x86_64` VST3 / AU / Standalone `.app`**, and **Linux VST3 / LV2 / Standalone**) modeling the **Black Classic Studio Electronics ATC-1 ("Analog Tone Chameleon")**, complete with **all 4 switchable Studio Electronics filter cartridges (`MINI`, `S.E.M.`, `303`, `2600`)**, **5 bundled read-only banks (640 presets: all 512 official `01.28.1998` factory presets plus 128 in `Alan M Bank A`)**, an integrated **49-key Keyboard & Pitch/Mod Wheel deck**, and a **collapsible 71-parameter ATC-1-styled Full Parameter Editor**.
+[Install plugins with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins at alanmarcero.com/plugins](https://alanmarcero.com/plugins)
+
+**OpenAM-ATC1** is a cross-platform JUCE 8 monophonic analog synthesizer plugin (**Windows VST3 / CLAP + Standalone `.exe`**, **macOS Universal `arm64;x86_64` VST3 / AU / CLAP / Standalone `.app`**, and **Linux VST3 / LV2 / CLAP / Standalone**) modeling the **Black Classic Studio Electronics ATC-1 ("Analog Tone Chameleon")**, complete with **all 4 switchable Studio Electronics filter cartridges (`MINI`, `S.E.M.`, `303`, `2600`)**, **5 bundled read-only banks (640 presets: all 512 official `01.28.1998` factory presets plus 128 in `Alan M Bank A`)**, an integrated **49-key Keyboard & Pitch/Mod Wheel deck**, and a **collapsible 71-parameter ATC-1-styled Full Parameter Editor**.
 
 ---
 
@@ -28,7 +30,7 @@
   - Runtime import of `.atc1`, `.syx`, `.mid` (SMF), and `.zip` archives plus native `.atc1` User Bank saving and authentic single/bank `.syx` export (with explicit notice whenever plugin-only extensions like SEM BP/HP/NOTCH or EXT IN GATE are active).
 - **4-Deck Cohesive Hardware UI:**
   - **Deck 1:** Photo-measured 2U Black Classic ATC-1 faceplate with all 50 domed pastel membrane switches, central 3-character red 7-segment LED, and fluted plain-cap optical rotary encoder (`Hold EXIT/BANK` + encoder jumps banks; `Hold SAVE + EXIT/BANK` dumps the current bank; `Hold SAVE + WAVE 1/2` dumps the current patch).
-  - **Deck 2:** Matching 1U visual 4-cartridge switcher bay inspired by Studio Electronics' 1U Filter Selector, with `SEM SVF MOD` toggle, `303 ACCENT (CC 119)` bar, and mini oscilloscope.
+  - **Deck 2:** Matching 1U visual 4-cartridge switcher bay modeled on Studio Electronics' 1U Filter Selector, with `SEM SVF MOD` toggle, `303 ACCENT (CC 119)` bar, and mini oscilloscope.
   - **Deck 3:** Integrated Keyboard Edition deck with studio-lit perspective-knurled **Spring-Return Pitch Bend** and **Latching Mod (`CC 1`)** wheels (ATC-1 red LED light-pipe bars + tapered scales), 49-key (`C2–C6`) synth-action keybed with vertical Y-axis velocity and off-keybed glissando release, and clean 25-key 1:1 QWERTY map (`Z..M`, `Q..I`, `Esc` panic).
   - **Deck 4:** Collapsible 100% ATC-1-styled Full Parameter Editor exposing all 71 parameters across 10 pastel-coded cards with live inspection strip (showing active/learned CCs), strict 1:1 JUCE automation gesture pairing, and unified Right-click / Alt-click menus (**`Lock Param`**, **`CC Assignment`** with Wiggle-to-Learn pre-seeded with all 35 native ATC-1 CCs, and **`Value`**).
 
