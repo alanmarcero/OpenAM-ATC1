@@ -102,6 +102,13 @@ enum class ParamId : uint8_t {
     MasterTune,
     OctaveTranspose,
     MidiChannel,
+    // UNISON & POLY (6)
+    UnisonOn,
+    UnisonPoly,
+    UnisonAnalog,
+    UnisonVoices,
+    UnisonDetune,
+    UnisonSpread,
 
     Count
 };
@@ -134,6 +141,7 @@ enum class GroupId : uint8_t {
     Lfo,
     Perf,
     Global,
+    Unison,
     Count
 };
 
@@ -143,7 +151,7 @@ inline const char* groupName(GroupId g) {
     static constexpr const char* kNames[kGroupCount] = {
         "VCO 1", "VCO 2", "Mixer & X-Mod", "Cartridge & VCF",
         "ENV 1 (VCF)", "ENV 2 (VCA)", "ENV 3 (MOD)",
-        "LFO 1 & 2", "Mod, Bend & Glide", "Global & SysEx"
+        "LFO 1 & 2", "Mod, Bend & Glide", "Global & SysEx", "Unison & Poly"
     };
     const size_t i = static_cast<size_t>(g);
     return i < kGroupCount ? kNames[i] : "Global";
@@ -179,7 +187,11 @@ enum class ParamFormat : uint8_t {
     NotePrio,
     MasterCents,
     OctaveTrans,
-    MidiCh
+    MidiCh,
+    UnisonModel,
+    UnisonVoices,
+    Cents50,
+    Percent100
 };
 
 struct ParamSpec {
@@ -201,7 +213,7 @@ struct ParamSpec {
 
 inline constexpr const char* kGroupNames[static_cast<size_t>(GroupId::Count)] = {
     "VCO 1", "VCO 2", "MIXER & X-MOD", "CARTRIDGE & VCF", "ENV 1 (VCF)",
-    "ENV 2 (VCA)", "ENV 3 (MOD)", "LFO 1 & 2", "MOD / BEND / GLIDE", "GLOBAL"
+    "ENV 2 (VCA)", "ENV 3 (MOD)", "LFO 1 & 2", "MOD / BEND / GLIDE", "GLOBAL", "UNISON & POLY"
 };
 
 inline constexpr const char* kCartridgeShort[4] = { "MINI", "SEM", "303", "2600" };
@@ -244,7 +256,7 @@ inline constexpr const char* kLfoWaveLong[6] = {
     "1: Triangle", "2: Square", "3: Saw Up", "4: Saw Down", "5: Noise", "6: Random (S&H)"
 };
 
-// Verified unified hardware ordering across official Studio Electronics ATCeditor patches & 1998 banks.
+// Verified unified hardware ordering across official ATCeditor patches & 1998 banks.
 inline constexpr const char* kLfoDestShort[12] = {
     "1&2F", "O1 F", "O2 F", "O1 LV", "O2 LV", "XMOD",
     "NOIS", "VCF", "RES", "O1 PW", "O2 PW", "VOL"
@@ -259,7 +271,7 @@ inline constexpr const char* kLfoDestLong[12] = {
     "VCF Resonance", "OSC 1 PW", "OSC 2 PW", "VCA Volume"
 };
 
-// Verified unified hardware ordering across official Studio Electronics ATCeditor patches & 1998 banks.
+// Verified unified hardware ordering across official ATCeditor patches & 1998 banks.
 inline constexpr const char* kEnv3DestShort[14] = {
     "1&2F", "O1 F", "O2 F", "O1 LV", "O2 LV", "XMOD", "NOIS",
     "RES", "O1 PW", "O2 PW", "L1 R", "L1 D", "L2 R", "L2 D"
@@ -275,7 +287,7 @@ inline constexpr const char* kEnv3DestLong[14] = {
     "LFO 2 Rate", "LFO 2 Depth"
 };
 
-// Verified unified hardware ordering across official Studio Electronics ATCeditor patches & 1998 banks.
+// Verified unified hardware ordering across official ATCeditor patches & 1998 banks.
 inline constexpr const char* kModDestShort[16] = {
     "O1 F", "O2 F", "O1 LV", "O2 LV", "XMOD", "NOIS", "VCF", "RES",
     "O1 PW", "O2 PW", "L1 R", "L1 D", "L2 R", "L2 D", "E1 A", "E3 A"
@@ -390,7 +402,14 @@ inline const std::array<ParamSpec, kParamCount>& allParams() {
         // GLOBAL (3)
         { ParamId::MasterTune,      "master_tune", GroupId::Global, SectionId::Orange,   "Master Tune",      "TUNE",    kNoCc, -50, 50, 0, true, kCartAll, ControlKind::Knob, ParamFormat::MasterCents },
         { ParamId::OctaveTranspose, "oct_trans",   GroupId::Global, SectionId::Orange,   "Octave Transpose", "OCT",     kNoCc, -1, 1, 0, true, kCartAll, ControlKind::Segmented, ParamFormat::OctaveTrans },
-        { ParamId::MidiChannel,     "midi_ch",     GroupId::Global, SectionId::CoralRed, "MIDI Channel",     "MIDI CH", kNoCc, 0, 16, 1, false, kCartAll, ControlKind::Menu, ParamFormat::MidiCh }
+        { ParamId::MidiChannel,     "midi_ch",     GroupId::Global, SectionId::CoralRed, "MIDI Channel",     "MIDI CH", kNoCc, 0, 16, 1, false, kCartAll, ControlKind::Menu, ParamFormat::MidiCh },
+        // UNISON & POLY (6)
+        { ParamId::UnisonOn,     "unison_on",     GroupId::Unison, SectionId::Yellow,    "Unison Enable",   "UNISON", kNoCc, 0,  1,   0, false, kCartAll, ControlKind::Toggle,    ParamFormat::OnOff },
+        { ParamId::UnisonPoly,   "unison_poly",   GroupId::Unison, SectionId::CoralRed,  "Polyphonic Mode", "POLY",   kNoCc, 0,  1,   0, false, kCartAll, ControlKind::Toggle,    ParamFormat::OnOff },
+        { ParamId::UnisonAnalog, "unison_analog", GroupId::Unison, SectionId::SageGreen, "Unison Model",    "MODEL",  kNoCc, 0,  2,   1, false, kCartAll, ControlKind::Segmented, ParamFormat::UnisonModel },
+        { ParamId::UnisonVoices, "unison_voices", GroupId::Unison, SectionId::Orange,    "Unison Voices",   "VOICES", kNoCc, 2, 16,   4, false, kCartAll, ControlKind::Knob,      ParamFormat::UnisonVoices },
+        { ParamId::UnisonDetune, "unison_detune", GroupId::Unison, SectionId::Orange,    "Unison Detune",   "DETUNE", kNoCc, 0, 50,  18, false, kCartAll, ControlKind::Knob,      ParamFormat::Cents50 },
+        { ParamId::UnisonSpread, "unison_spread", GroupId::Unison, SectionId::Blue,      "Unison Spread",   "SPREAD", kNoCc, 0, 100, 100, false, kCartAll, ControlKind::Knob,     ParamFormat::Percent100 }
     }};
     return kSpecs;
 }
@@ -481,7 +500,7 @@ inline std::string formatLed3(ParamId id, int rawVal) {
         case ParamFormat::XModDest:
             return kXModShort[static_cast<size_t>(v)];
         case ParamFormat::Cartridge: {
-            static constexpr const char* kAuth[4] = { "24d", "ob", "303", "ArP" };
+            static constexpr const char* kAuth[4] = { "24d", "SEn", "303", "260" };
             static constexpr const char* kFree[4] = { "24d", "SUF", "d10", "4PL" };
             return (kTrademarkFree ? kFree : kAuth)[static_cast<size_t>(v)];
         }
@@ -510,6 +529,15 @@ inline std::string formatLed3(ParamId id, int rawVal) {
             return "0";
         case ParamFormat::MidiCh:
             if (v == 0) return "ALL";
+            std::snprintf(buf, sizeof(buf), "%d", v);
+            return std::string(buf);
+        case ParamFormat::UnisonModel: {
+            static constexpr const char* kModLed[3] = { "CLS", "A60", "AFL" };
+            return kModLed[static_cast<size_t>(std::clamp(v, 0, 2))];
+        }
+        case ParamFormat::UnisonVoices:
+        case ParamFormat::Cents50:
+        case ParamFormat::Percent100:
             std::snprintf(buf, sizeof(buf), "%d", v);
             return std::string(buf);
     }
@@ -585,6 +613,19 @@ inline std::string formatValue(const ParamSpec& s, int rawVal) {
             if (v == 0) return "OMNI";
             std::snprintf(buf, sizeof(buf), "CH %d", v);
             return std::string(buf);
+        case ParamFormat::UnisonModel: {
+            static constexpr const char* kModShort[3] = { "CLS", "A60", "FULL" };
+            return kModShort[static_cast<size_t>(std::clamp(v, 0, 2))];
+        }
+        case ParamFormat::UnisonVoices:
+            std::snprintf(buf, sizeof(buf), "%dV", v);
+            return std::string(buf);
+        case ParamFormat::Cents50:
+            std::snprintf(buf, sizeof(buf), "%dc", v);
+            return std::string(buf);
+        case ParamFormat::Percent100:
+            std::snprintf(buf, sizeof(buf), "%d%%", v);
+            return std::string(buf);
     }
     return "0";
 }
@@ -615,6 +656,18 @@ inline std::string formatOption(const ParamSpec& s, int rawVal) {
         case ParamFormat::MasterCents:
             if (v == 0) return "0 cents (440 Hz)";
             return std::string(v > 0 ? "+" : "") + std::to_string(v) + " cents";
+        case ParamFormat::UnisonModel: {
+            static constexpr const char* kModLong[3] = {
+                "Classic", "Analog (60% Detune)", "Analog (Full Detune)"
+            };
+            return kModLong[static_cast<size_t>(std::clamp(v, 0, 2))];
+        }
+        case ParamFormat::UnisonVoices:
+            return std::to_string(v) + " Voices";
+        case ParamFormat::Cents50:
+            return std::to_string(v) + " cents";
+        case ParamFormat::Percent100:
+            return std::to_string(v) + "%";
         default:
             return formatValue(s, v);
     }

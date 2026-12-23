@@ -237,11 +237,11 @@ int main(int argc, char** argv) {
         check(g303At4w3 > gMiniAt4w3 * 2.0, "303 ~18 dB/oct knee passes distinctly more 4*w3 energy than MINI 24 dB/oct");
         check(g2600Flat >= 0.80 && g2600Flat <= 1.02, "2600 Res=0 passband stays flat without artificial 1.8 kHz tilt");
 
-        // 2b. ARP 2600 opens cleanly past 12 kHz (fixing vintage 4072 12 kHz ceiling bug).
+        // 2b. 2600 opens cleanly past 12 kHz (fixing vintage 4072 12 kHz ceiling bug).
         const double g2600Hi = measureToneGain(3, 0, cutoffParamToHz(127.0), 15000.0, 0.0);
-        check(g2600Hi > 0.55, "ARP 2600 cartridge opens cleanly past 12 kHz (15 kHz gain > 0.55)");
+        check(g2600Hi > 0.55, "2600 cartridge opens cleanly past 12 kHz (15 kHz gain > 0.55)");
 
-        // 2c. Authentic uncompensated ARP 4072 passband drop under resonance (no dual-gang bass boost).
+        // 2c. Authentic uncompensated 2600 4072 passband drop under resonance (no dual-gang bass boost).
         const double bass2600Res0  = measureToneGain(3, 0, 1200.0, 150.0, 0.0);
         const double bass2600Res90 = measureToneGain(3, 0, 1200.0, 150.0, 90.0);
         check(bass2600Res90 < bass2600Res0 * 0.45, "2600 drops passband gain authentically under resonance");
@@ -501,15 +501,15 @@ int main(int argc, char** argv) {
                 check(checkEnginePeak(ph, 48), "Hot resonant Mix1=Mix2=127 stays finite, audible, and <= 0.0 dBFS");
             }
 
-            // ARP 4072 Q17 shared-bus common-mode H2 is stronger at LF (I_0*R2 ~ V_T) than HF (I_0*R2 >> V_T).
+            // 2600 4072 Q17 shared-bus common-mode H2 is stronger at LF (I_0*R2 ~ V_T) than HF (I_0*R2 >> V_T).
             auto h2DbFor = [&](double fcHz, double toneHz) {
                 const auto b = renderTone(3, 0, fcHz, toneHz, 0.0, 0.40, 24000);
                 const double h1 = std::max(1e-9, dftMag(b, sr, toneHz, 12000));
                 return 20.0 * std::log10(std::max(1e-12, dftMag(b, sr, toneHz * 2.0, 12000)) / h1);
             };
-            const double arpH2Lo = h2DbFor(440.0, 220.0);
-            const double arpH2Hi = h2DbFor(10000.0, 5000.0);
-            check(arpH2Lo > arpH2Hi + 12.0, "2600 Q17 shared-bus H2 is distinctly stronger at LF than HF");
+            const double f2600H2Lo = h2DbFor(440.0, 220.0);
+            const double f2600H2Hi = h2DbFor(10000.0, 5000.0);
+            check(f2600H2Lo > f2600H2Hi + 12.0, "2600 Q17 shared-bus H2 is distinctly stronger at LF than HF");
         }
     }
 
@@ -1537,6 +1537,237 @@ int main(int argc, char** argv) {
             std::printf("  Hard-sync Tri ASR @ 1760 Hz: ratio~3=%.2f dB, ratio=4=%.2f dB\n", triAsr3, triAsr4);
             check(triAsr3 < -42.0 && triAsr4 < -41.0,
                   "Hard-sync OSC 2 Triangle ASR suppressed below -42/-41 dB at f1=1760 Hz");
+        }
+    }
+
+    // 9. Multi-Voice Analog Unison (Fundamental Stability dipDb, 2-Voice Pan, Stereo Width) & 16-Voice Polyphony.
+    {
+        openam_unison::Settings defSettings;
+        check(defSettings.model == 1, "openam_unison::Settings defaults to model = 1 (Analog 60% detune)");
+        check(spec(ParamId::UnisonAnalog).defaultVal == 1, "ParamId::UnisonAnalog defaults to 1 (Analog 60% detune)");
+        const float pan2L = openam_unison::pan(0, 2);
+        const float pan2R = openam_unison::pan(1, 2);
+        const float meanPan2Sq = 0.5f * (pan2L * pan2L + pan2R * pan2R);
+        check(std::abs(pan2L + 0.70710678f) < 1e-6f
+              && std::abs(pan2R - 0.70710678f) < 1e-6f
+              && std::abs(meanPan2Sq - 0.5f) < 1e-6f,
+              "2-voice stack pan opposes at +/-0.70710678 (mean pan^2 = 0.500)");
+
+        // 9a. Single-voice mono bit-accuracy preserved when UnisonOn == 0 && UnisonPoly == 0.
+        {
+            Atc1Engine monoRef, monoAfterUni;
+            monoRef.prepare(48000.0);
+            monoAfterUni.prepare(48000.0);
+            Patch pm = makeInitPatch(0);
+            monoRef.loadPatch(pm, true);
+            monoRef.noteOn(48, 110);
+            std::vector<float> refL(2048), refR(2048);
+            monoRef.processBlock(refL.data(), refR.data(), nullptr, 2048, 1.0f);
+
+            Patch pu = pm;
+            pu.set(ParamId::UnisonOn, 1);
+            pu.set(ParamId::UnisonVoices, 8);
+            monoAfterUni.loadPatch(pu, true);
+            monoAfterUni.noteOn(48, 110);
+            std::vector<float> tmpL(512), tmpR(512);
+            monoAfterUni.processBlock(tmpL.data(), tmpR.data(), nullptr, 512, 1.0f);
+            monoAfterUni.reset();
+            monoAfterUni.loadPatch(pm, true);
+            monoAfterUni.noteOn(48, 110);
+            std::vector<float> aftL(2048), aftR(2048);
+            monoAfterUni.processBlock(aftL.data(), aftR.data(), nullptr, 2048, 1.0f);
+            check(refL == aftL && refR == aftR,
+                  "Single-voice mono path remains 100% bit-identical when UnisonOn == 0 && UnisonPoly == 0");
+        }
+
+        // 9b. 8-voice Analog Unison fundamental stability (dipDb) vs Classic + Stereo Width & 2-voice centered bass.
+        {
+            constexpr double sr = 48000.0;
+            constexpr int kTotal = 96000; // 2.0 s @ 48 kHz
+            constexpr int kWin = 1920;    // 40 ms sliding window (exact 4.4 cycles of 110 Hz; use 2182 = 5.0 cycles!)
+            constexpr int kFundWin = 2182; // ~5 exact cycles of 110 Hz (48000 * 5 / 110 = 2181.8)
+
+            auto measureUnisonModel = [&](int model, int voices, int spread, double& outDipDb,
+                                          double& outMidRms, double& outSideRms, double& outSideFundDb) {
+                Atc1Engine eng;
+                eng.prepare(sr);
+                Patch pu = makeInitPatch(0);
+                pu.set(ParamId::Osc1Saw, 1);
+                pu.set(ParamId::Osc1Tri, 0);
+                pu.set(ParamId::Osc1Pul, 0);
+                pu.set(ParamId::Mix1, 112);
+                pu.set(ParamId::Mix2, 0);
+                pu.set(ParamId::VcfCutoff, 110);
+                pu.set(ParamId::VcfResonance, 16);
+                pu.set(ParamId::Env1Amount, 0);
+                pu.set(ParamId::Env2Attack, 0);
+                pu.set(ParamId::Env2Sustain, 127);
+                pu.set(ParamId::UnisonOn, 1);
+                pu.set(ParamId::UnisonPoly, 0);
+                pu.set(ParamId::UnisonAnalog, model);
+                pu.set(ParamId::UnisonVoices, voices);
+                pu.set(ParamId::UnisonDetune, 28);
+                pu.set(ParamId::UnisonSpread, spread);
+                eng.loadPatch(pu, true);
+                eng.noteOn(45, 115); // A2 = 110.0 Hz
+
+                std::vector<float> l(kTotal), r(kTotal), mid(kTotal), side(kTotal);
+                eng.processBlock(l.data(), r.data(), nullptr, kTotal, 1.0f);
+                double midSq = 0.0;
+                double sideSq = 0.0;
+                constexpr int kStart = 2400; // after 50 ms settle
+                for (int i = 0; i < kTotal; ++i) {
+                    mid[size_t(i)] = 0.5f * (l[size_t(i)] + r[size_t(i)]);
+                    side[size_t(i)] = 0.5f * (l[size_t(i)] - r[size_t(i)]);
+                    if (i >= kStart) {
+                        midSq += double(mid[size_t(i)]) * double(mid[size_t(i)]);
+                        sideSq += double(side[size_t(i)]) * double(side[size_t(i)]);
+                    }
+                }
+                const double count = double(kTotal - kStart);
+                outMidRms = std::sqrt(midSq / count);
+                outSideRms = std::sqrt(sideSq / count);
+
+                double minFund = 1e9;
+                double sumFund = 0.0;
+                int nWins = 0;
+                const double w = 2.0 * kPi * 110.0 / sr;
+                for (int pos = kStart; pos + kFundWin <= kTotal; pos += kWin / 2) {
+                    double re = 0.0, im = 0.0;
+                    for (int j = 0; j < kFundWin; ++j) {
+                        const double x = double(mid[size_t(pos + j)]);
+                        const double a = w * double(j);
+                        re += x * std::cos(a);
+                        im -= x * std::sin(a);
+                    }
+                    const double mag = 2.0 * std::hypot(re, im) / double(kFundWin);
+                    minFund = std::min(minFund, mag);
+                    sumFund += mag;
+                    ++nWins;
+                }
+                const double meanFund = sumFund / std::max(1, nWins);
+                outDipDb = 20.0 * std::log10(std::max(1e-9, minFund) / std::max(1e-9, meanFund));
+
+                const double midFund = std::max(1e-9, dftMag(mid, sr, 110.0, size_t(kStart)));
+                const double sideFund = std::max(1e-12, dftMag(side, sr, 110.0, size_t(kStart)));
+                outSideFundDb = 20.0 * std::log10(sideFund / midFund);
+            };
+
+            double dipClassic = 0.0, midClassic = 0.0, sideClassic = 0.0, sfClassic = 0.0;
+            double dipA60 = 0.0, midA60 = 0.0, sideA60 = 0.0, sfA60 = 0.0;
+            double dipAFull = 0.0, midAFull = 0.0, sideAFull = 0.0, sfAFull = 0.0;
+            double dip2V = 0.0, mid2V = 0.0, side2V = 0.0, sf2V = 0.0;
+            double dipMono = 0.0, midMono = 0.0, sideMono = 0.0, sfMono = 0.0;
+
+            measureUnisonModel(0, 8, 100, dipClassic, midClassic, sideClassic, sfClassic);
+            measureUnisonModel(1, 8, 100, dipA60, midA60, sideA60, sfA60);
+            measureUnisonModel(2, 8, 100, dipAFull, midAFull, sideAFull, sfAFull);
+            measureUnisonModel(1, 2, 100, dip2V, mid2V, side2V, sf2V);
+            measureUnisonModel(1, 8,   0, dipMono, midMono, sideMono, sfMono);
+
+            std::printf("  Unison 8V @110Hz: A60 dip=%.2f dB (side/mid=%.3f), AFull dip=%.2f dB, Classic dip=%.2f dB; 2V sideFund=%.1f dB\n",
+                        dipA60, sideA60 / std::max(1e-9, midA60), dipAFull, dipClassic, sf2V);
+            check(dipA60 > -5.5 && dipAFull > -6.5,
+                  "8-voice Analog Unison (60% & Full) locks fundamental without deep beat cancellation (dipDb > -5.5/-6.5 dB)");
+            check(dipAFull > dipClassic + 2.5,
+                  "Analog Full Unison improves fundamental dipDb by > 2.5 dB over Classic at identical 28c detune");
+            check(sideA60 > midA60 * 0.15 && side2V > mid2V * 0.15,
+                  "Analog Unison produces wide stereo separation on upper harmonics at Spread=100%");
+            check(sf2V < -20.0,
+                  "2-voice Analog Unison keeps fundamental centered in Mid (Side 110 Hz < -20 dB vs Mid)");
+            check(sideMono < 1e-6 && midMono > 0.05,
+                  "Unison Spread = 0% collapses cleanly to exact dual-mono (L == R)");
+
+            // Verify all 4 filter cartridges in 8-voice Analog Unison stay finite, audible, wide, and <= 0 dBFS.
+            for (int cart = 0; cart < 4; ++cart) {
+                Atc1Engine uCart;
+                uCart.prepare(sr);
+                Patch pc = makeInitPatch(cart);
+                pc.set(ParamId::UnisonOn, 1);
+                pc.set(ParamId::UnisonVoices, 8);
+                pc.set(ParamId::UnisonDetune, 22);
+                pc.set(ParamId::UnisonSpread, 100);
+                pc.set(ParamId::VcfCutoff, 92);
+                pc.set(ParamId::VcfResonance, 64);
+                pc.set(ParamId::Env2Attack, 0);
+                pc.set(ParamId::Env2Sustain, 127);
+                uCart.loadPatch(pc, true);
+                uCart.noteOn(48, 115);
+                std::vector<float> cl(4096), cr(4096);
+                uCart.processBlock(cl.data(), cr.data(), nullptr, 4096, 1.0f);
+                float pk = 0.0f;
+                double diffAcc = 0.0;
+                bool fin = true;
+                for (size_t i = 512; i < cl.size(); ++i) {
+                    if (!std::isfinite(cl[i]) || !std::isfinite(cr[i])) fin = false;
+                    pk = std::max(pk, std::max(std::abs(cl[i]), std::abs(cr[i])));
+                    const double d = double(cl[i]) - double(cr[i]);
+                    diffAcc += d * d;
+                }
+                check(fin && pk > 0.02f && pk <= 1.0f && std::sqrt(diffAcc / 3584.0) > 0.005,
+                      "8-voice Analog Unison stays finite, stereo, and <= 0 dBFS across all 4 filter cartridges");
+            }
+        }
+
+        // 9c. Polyphonic Mode (4-note chord) & 16-Voice Poly Unison (4 notes x 4 unison voices + voice stealing).
+        {
+            constexpr double sr = 48000.0;
+            Atc1Engine polyEng;
+            polyEng.prepare(sr);
+            Patch pp = makeInitPatch(0);
+            pp.set(ParamId::Osc1Tri, 1);
+            pp.set(ParamId::Osc1Saw, 0);
+            pp.set(ParamId::Mix1, 110);
+            pp.set(ParamId::Mix2, 0);
+            pp.set(ParamId::VcfCutoff, 127);
+            pp.set(ParamId::VcfResonance, 0);
+            pp.set(ParamId::Env1Amount, 0);
+            pp.set(ParamId::Env2Attack, 0);
+            pp.set(ParamId::Env2Sustain, 127);
+            pp.set(ParamId::Env2Release, 10);
+            pp.set(ParamId::UnisonPoly, 1);
+            pp.set(ParamId::UnisonOn, 0);
+            polyEng.loadPatch(pp, true);
+
+            polyEng.noteOn(60, 108); // C4 = 261.63 Hz
+            polyEng.noteOn(64, 108); // E4 = 329.63 Hz
+            polyEng.noteOn(67, 108); // G4 = 392.00 Hz
+            polyEng.noteOn(71, 108); // B4 = 493.88 Hz
+
+            std::vector<float> pl(16384), pr(16384);
+            polyEng.processBlock(pl.data(), pr.data(), nullptr, 16384, 1.0f);
+            const double mC4 = dftMag(pl, sr, 261.6256, 4096);
+            const double mE4 = dftMag(pl, sr, 329.6276, 4096);
+            const double mG4 = dftMag(pl, sr, 391.9954, 4096);
+            const double mB4 = dftMag(pl, sr, 493.8833, 4096);
+            check(mC4 > 0.03 && mE4 > 0.03 && mG4 > 0.03 && mB4 > 0.03,
+                  "Poly mode renders simultaneous 4-note Cmaj7 chord with all 4 fundamentals audible");
+
+            // 16-Voice Poly Unison (4 notes x 4 stacked cards = 16 cards) + 5th note group steal + clean release.
+            pp.set(ParamId::Osc1Saw, 1);
+            pp.set(ParamId::Osc1Tri, 0);
+            pp.set(ParamId::UnisonOn, 1);
+            pp.set(ParamId::UnisonVoices, 4);
+            pp.set(ParamId::UnisonDetune, 20);
+            pp.set(ParamId::UnisonSpread, 100);
+            polyEng.loadPatch(pp, true);
+            for (int n : { 48, 55, 60, 64, 67 }) {
+                polyEng.noteOn(n, 110);
+                polyEng.processBlock(pl.data(), pr.data(), nullptr, 512, 1.0f);
+            }
+            float peak16 = 0.0f;
+            bool fin16 = true;
+            for (int i = 0; i < 512; ++i) {
+                if (!std::isfinite(pl[size_t(i)]) || !std::isfinite(pr[size_t(i)])) fin16 = false;
+                peak16 = std::max(peak16, std::max(std::abs(pl[size_t(i)]), std::abs(pr[size_t(i)])));
+            }
+            for (int n : { 48, 55, 60, 64, 67 }) polyEng.noteOff(n);
+            std::vector<float> relL(24576), relR(24576);
+            polyEng.processBlock(relL.data(), relR.data(), nullptr, 24576, 1.0f);
+            const double tailRms = rmsOf(relL, 20480, 24576);
+            std::printf("  16-voice Poly Unison: fin=%d peak=%.4f tailRms=%.6e\n", int(fin16), peak16, tailRms);
+            check(fin16 && peak16 > 0.05f && peak16 <= 1.0f && tailRms < 1e-4,
+                  "16-voice Poly Unison + 5th-note steal stays finite, <= 0 dBFS, and releases to silence");
         }
     }
 

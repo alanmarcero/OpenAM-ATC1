@@ -83,7 +83,7 @@ inline int oversamplerLatencySamples(double sr) noexcept {
     return oversampleFactorFor(sr) == 4 ? 6 : 4;
 }
 
-// Solves the 4x4 cyclic lower-bidiagonal ZDF Jacobian J * d = -f for MINI and ARP 4072 filters.
+// Solves the 4x4 cyclic lower-bidiagonal ZDF Jacobian J * d = -f for MINI and 2600 4072 filters.
 inline double solveCyclicLower4(double f0, double f1, double f2, double f3,
                                 double a0, double a1, double a2, double a3,
                                 double b1, double b2, double b3, double c0,
@@ -221,7 +221,7 @@ struct Oversampler {
 };
 
 // Maps ATC-1 cutoff control (0..127 + modulation in semitone/unit space) to Hz (~16 Hz .. ~26.5 kHz).
-// Calibrated so the ARP 2600 cartridge opens cleanly past 18-20 kHz (fixing the vintage 4072 12 kHz ceiling).
+// Calibrated so the 2600 cartridge opens cleanly past 18-20 kHz (fixing the vintage 4072 12 kHz ceiling).
 inline double cutoffParamToHz(double cutoff0to127) {
     if (!std::isfinite(cutoff0to127)) return 14.0;
     const double c = std::clamp(cutoff0to127, -24.0, 148.0);
@@ -231,7 +231,7 @@ inline double cutoffParamToHz(double cutoff0to127) {
 }
 
 // -----------------------------------------------------------------------------
-// Cartridge 0: MINI - 24 dB/oct Minimoog Model D Transistor Ladder (2001 CA3046-style hybrid)
+// Cartridge 0: MINI - 24 dB/oct Model D Transistor Ladder (2001 CA3046-style hybrid)
 // -----------------------------------------------------------------------------
 class MiniLadderCartridge {
 public:
@@ -240,7 +240,7 @@ public:
     void setSampleRate(double sr) {
         sampleRate_ = std::max(8000.0, sr);
         os_ = oversampleFactorFor(sampleRate_);
-        // Minimoog Board 4 symmetric C5/C1 (0.22 uF) into R31/R38 (47K) inside the feedback loop.
+        // Classic Board 4 symmetric C5/C1 (0.22 uF) into R31/R38 (47K) inside the feedback loop.
         outHp_.setHp(15.39, sampleRate_ * double(os_));
         cutoff_.reset();
         reset();
@@ -258,7 +258,7 @@ public:
 
     static double resToK(double res0to127) {
         const double r = std::clamp(res0to127 / 127.0, 0.0, 1.0);
-        // estimate: Studio Electronics ATC-1 MINI resonance taper crossing k_osc(440 Hz)=4.144 at Res=100.
+        // estimate: ATC-1 MINI resonance taper crossing k_osc(440 Hz)=4.144 at Res=100.
         return std::pow(r, 0.72) * 4.92;
     }
 
@@ -367,7 +367,7 @@ private:
 };
 
 // -----------------------------------------------------------------------------
-// Cartridge 1: SEM - 12 dB/oct Oberheim SEM-1A / OB-X OTA State-Variable Filter
+// Cartridge 1: SEM - 12 dB/oct SEM-1A / OB-X OTA State-Variable Filter
 // External 1996 ATC-1 SEM offered LP/HP (96 Cart); ATC-X exposed LP/BP (ATC-X).
 // Sits cleanly at the threshold of self-oscillation (ATC-1 manual p. 8).
 // -----------------------------------------------------------------------------
@@ -513,7 +513,7 @@ private:
 };
 
 // -----------------------------------------------------------------------------
-// Cartridge 2: 303 - 24 dB/oct (~18 dB/oct knee) Unbuffered Roland TB-303 Diode Ladder
+// Cartridge 2: 303 - 24 dB/oct (~18 dB/oct knee) Unbuffered TB-303 Diode Ladder
 // Stinchcombe diode2 (alpha1=11/6, k_osc=17.0193, w_osc=1.38380*w0); HF-only self-osc above Res ~116.
 // -----------------------------------------------------------------------------
 class Tb303DiodeCartridge {
@@ -702,12 +702,12 @@ private:
 };
 
 // -----------------------------------------------------------------------------
-// Cartridge 3: 2600 - 24 dB/oct ARP 4072 LM3900N / PNP Diff-Pair Cascaded Filter
+// Cartridge 3: 2600 - 24 dB/oct 2600 4072 LM3900N / PNP Diff-Pair Cascaded Filter
 // Q9/Q10 input limiter, Z2B soft rail, Q17 R2 (2.2K) shared-bus CM, uncompensated passband.
 // -----------------------------------------------------------------------------
-class Arp2600Cartridge {
+class Filter2600Cartridge {
 public:
-    Arp2600Cartridge() { setSampleRate(48000.0); }
+    Filter2600Cartridge() { setSampleRate(48000.0); }
 
     void setSampleRate(double sr) {
         sampleRate_ = std::max(8000.0, sr);
@@ -727,7 +727,7 @@ public:
 
     static double resToK(double res0to127) {
         const double r = std::clamp(res0to127 / 127.0, 0.0, 1.0);
-        // estimate: ARP 4072 convex taper (1.45, k_max=4.40) crossing k_osc=3.711 (4/1.078) near Res=113.
+        // estimate: 2600 4072 convex taper (1.45, k_max=4.40) crossing k_osc=3.711 (4/1.078) near Res=113.
         return std::pow(r, 1.45) * 4.40;
     }
 
@@ -870,7 +870,7 @@ public:
         mini_.setSampleRate(sampleRate_);
         sem_.setSampleRate(sampleRate_);
         tb303_.setSampleRate(sampleRate_);
-        arp2600_.setSampleRate(sampleRate_);
+        f2600_.setSampleRate(sampleRate_);
         reset();
     }
 
@@ -883,7 +883,7 @@ public:
         mini_.reset();
         sem_.reset();
         tb303_.reset();
-        arp2600_.reset();
+        f2600_.reset();
         for (int i = 0; i < 4; ++i) {
             weights_[i] = (i == activeCart_) ? 1.0 : 0.0;
         }
@@ -984,28 +984,28 @@ private:
         if (idx == 0) { mini_.reset(); return; }
         if (idx == 1) { sem_.reset(); return; }
         if (idx == 2) { tb303_.reset(); return; }
-        arp2600_.reset();
+        f2600_.reset();
     }
 
     void prepareCart(int idx, double res, double accent01) noexcept {
         if (idx == 0) { mini_.prepareSubstep(res); return; }
         if (idx == 1) { sem_.prepareSubstep(res); return; }
         if (idx == 2) { tb303_.prepareSubstep(res, accent01); return; }
-        arp2600_.prepareSubstep(res);
+        f2600_.prepareSubstep(res);
     }
 
     double stepCart(int idx, double in, double fc, int semMode) noexcept {
         if (idx == 0) return mini_.stepSubstep(in, fc);
         if (idx == 1) return sem_.stepSubstep(in, fc, semMode);
         if (idx == 2) return tb303_.stepSubstep(in, fc);
-        return arp2600_.stepSubstep(in, fc);
+        return f2600_.stepSubstep(in, fc);
     }
 
     void flushCart(int idx) noexcept {
         if (idx == 0) { mini_.flushState(); return; }
         if (idx == 1) { sem_.flushState(); return; }
         if (idx == 2) { tb303_.flushState(); return; }
-        arp2600_.flushState();
+        f2600_.flushState();
     }
 
     double sampleRate_ = 48000.0;
@@ -1019,7 +1019,7 @@ private:
     MiniLadderCartridge mini_;
     SemSvfCartridge sem_;
     Tb303DiodeCartridge tb303_;
-    Arp2600Cartridge arp2600_;
+    Filter2600Cartridge f2600_;
 };
 
 } // namespace atc1

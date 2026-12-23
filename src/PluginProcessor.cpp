@@ -728,6 +728,8 @@ void OpenAMAtc1Processor::handleMidiMessage(const juce::MidiMessage& msg, bool b
 void OpenAMAtc1Processor::syncEffectiveParamsToEngine() {
     engine_.setPressureEnabled(pressureEnabled_.load(std::memory_order_relaxed));
     engine_.setGlideDefeatMask(glideDefeatMask_.load(std::memory_order_relaxed));
+    engine_.setUnisonBody(unisonBody_.load(std::memory_order_relaxed));
+    engine_.setUnisonVintage(unisonVintage_.load(std::memory_order_relaxed));
     const bool apvtsSynced = !reconcilingApvts_.load(std::memory_order_acquire)
         && reconciledAudioSeq_.load(std::memory_order_acquire) >= audioEventSeq_;
 
@@ -1186,6 +1188,8 @@ OpenAMAtc1Processor::UiSnapshot OpenAMAtc1Processor::getUiSnapshot() const {
     snap.compareActive = compareActive_.load(std::memory_order_relaxed);
     snap.pressureEnabled = pressureEnabled_.load(std::memory_order_relaxed);
     snap.glideDefeatMask = glideDefeatMask_.load(std::memory_order_relaxed);
+    snap.unisonBody = unisonBody_.load(std::memory_order_relaxed);
+    snap.unisonVintage = unisonVintage_.load(std::memory_order_relaxed);
     snap.pitchBend = pitchBendNow_.load(std::memory_order_relaxed);
     snap.modWheel = modWheelNow_.load(std::memory_order_relaxed);
     snap.heldNotesLo = heldNotesLo_.load(std::memory_order_relaxed);
@@ -1242,6 +1246,16 @@ void OpenAMAtc1Processor::uiSetHoldPressure(bool held) {
 
 void OpenAMAtc1Processor::uiSetHoldGlide(bool held) {
     holdGlide_.store(held, std::memory_order_relaxed);
+}
+
+void OpenAMAtc1Processor::uiSetUnisonBody(float body) {
+    unisonBody_.store(std::clamp(body, 0.0f, 1.0f), std::memory_order_relaxed);
+    stateRevision_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void OpenAMAtc1Processor::uiSetUnisonVintage(float vintage) {
+    unisonVintage_.store(std::clamp(vintage, 0.0f, 1.0f), std::memory_order_relaxed);
+    stateRevision_.fetch_add(1, std::memory_order_relaxed);
 }
 
 void OpenAMAtc1Processor::uiClearSaveArmed() {
@@ -1953,6 +1967,8 @@ void OpenAMAtc1Processor::getStateInformation(juce::MemoryBlock& destData) {
         root.setProperty("uiScale", uiScale_.load(std::memory_order_relaxed), nullptr);
         root.setProperty("pressureEnabled", pressureEnabled_.load(std::memory_order_relaxed), nullptr);
         root.setProperty("glideDefeatMask", static_cast<int>(glideDefeatMask_.load(std::memory_order_relaxed)), nullptr);
+        root.setProperty("unisonBody", static_cast<double>(unisonBody_.load(std::memory_order_relaxed)), nullptr);
+        root.setProperty("unisonVintage", static_cast<double>(unisonVintage_.load(std::memory_order_relaxed)), nullptr);
 
         {
             const juce::ScopedLock sl(bankMutex_);
@@ -2034,6 +2050,10 @@ void OpenAMAtc1Processor::setStateInformation(const void* data, int sizeInBytes)
                            std::memory_order_relaxed);
     glideDefeatMask_.store(static_cast<uint8_t>(std::clamp(static_cast<int>(root.getProperty("glideDefeatMask", 0)), 0, 7)),
                            std::memory_order_relaxed);
+    unisonBody_.store(std::clamp(static_cast<float>(static_cast<double>(root.getProperty("unisonBody", 1.0))), 0.0f, 1.0f),
+                      std::memory_order_relaxed);
+    unisonVintage_.store(std::clamp(static_cast<float>(static_cast<double>(root.getProperty("unisonVintage", 1.0))), 0.0f, 1.0f),
+                         std::memory_order_relaxed);
     const double savedScale = static_cast<double>(root.getProperty("uiScale", 1.0));
     if (savedScale > 0.2 && savedScale < 3.5) {
         uiScale_.store(savedScale, std::memory_order_relaxed);

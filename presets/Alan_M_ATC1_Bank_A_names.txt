@@ -1,4 +1,4 @@
-BA AlwaysMoog
+BA AlwaysMini
 BA Analog Saw
 BA Bass Sink
 BA Be A Freq
@@ -26,7 +26,7 @@ BA Kraftwerk
 BA Kut Krunch
 BA Log Sqr
 BA Lug Head
-BA Moog Res
+BA Mini Res
 BA Needs Donk
 BA Nnnasty
 BA NULL
@@ -92,7 +92,7 @@ LD Walken
 PLK AnalogSaw
 PLK Defender
 PLK Donking
-PLK MogsSeven
+PLK MiniSeven
 PLK Orphius
 PLK Syncer
 PLK TakenAway

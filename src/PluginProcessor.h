@@ -52,6 +52,8 @@ public:
         bool compareActive = false;
         bool pressureEnabled = true;
         uint8_t glideDefeatMask = 0;
+        float unisonBody = 1.0f;
+        float unisonVintage = 1.0f;
         std::array<int, atc1::kParamCount> assignedCc{};
         float pitchBend = 0.0f;
         float modWheel = 0.0f;
@@ -110,6 +112,10 @@ public:
     void uiSetHoldSave(bool held);
     void uiSetHoldPressure(bool held);
     void uiSetHoldGlide(bool held);
+    void uiSetUnisonBody(float body);
+    void uiSetUnisonVintage(float vintage);
+    float unisonBody() const noexcept { return unisonBody_.load(std::memory_order_relaxed); }
+    float unisonVintage() const noexcept { return unisonVintage_.load(std::memory_order_relaxed); }
     void uiClearSaveArmed();
     void uiToggleCompareOrMidiCh();
     void uiStepEncoder(int deltaSteps);
@@ -321,6 +327,8 @@ private:
     std::atomic<bool> compareActive_{ false };
     std::atomic<bool> pressureEnabled_{ true };
     std::atomic<uint8_t> glideDefeatMask_{ 0 };
+    std::atomic<float> unisonBody_{ 1.0f };
+    std::atomic<float> unisonVintage_{ 1.0f };
     std::atomic<bool> localControl_{ true };
     std::array<int, atc1::kParamCount> compareBackup_{};
     std::atomic<bool> editorExpanded_{ true };

@@ -91,7 +91,7 @@ int main(int argc, char** argv) {
             const auto single = encodeSingleSysex(arr[i]);
             check(single.size() == kSingleDumpBytes, "Single patch SysEx is 74 bytes");
             check(single[5] == 0x00u && single[6] == 0x00u && single[7] == 0x00u && single[8] == 0x01u,
-                  "encodeSingleSysex emits official Studio Electronics 00 00 00 01 header");
+                  "encodeSingleSysex emits official 00 00 00 01 header");
             std::vector<Patch> singleDec;
             check(parseSysexStream(single.data(), single.size(), singleDec) && singleDec.size() == 1,
                   "Single patch SysEx parses cleanly");
@@ -110,7 +110,7 @@ int main(int argc, char** argv) {
     }
     check(totalPatches == 512, "All 512 official 1998 factory patches decoded and verified");
 
-    // 2. Verify golden test vectors across official Studio Electronics ATCeditor patches & Bass & Booty single dump.
+    // 2. Verify golden test vectors across official ATCeditor patches & Bass & Booty single dump.
     check(bank1Patch7.name == "Black Bubble", "Bank 1 Patch #7 name matches 1996 manual sheet");
     check(bank1Patch7.get(ParamId::GlideTime) == 13, "V1 GlideTime == 13");
     check(bank1Patch7.get(ParamId::Lfo1Rate) == 20, "V1 Lfo1Rate == 20");
@@ -147,7 +147,7 @@ int main(int argc, char** argv) {
     check(bank1Patches[69].get(ParamId::Lfo2Dest) == 3,
           "B1 #70 matches official ATCeditor vector (L2=LEV1)");
 
-    // Official Studio Electronics single-patch dump vector (Patch #0 from ATCX_BassAndBooty11.mid).
+    // Official single-patch dump vector (Patch #0 from ATCX_BassAndBooty11.mid).
     {
         static constexpr uint8_t kOfficialSingle[kSingleDumpBytes] = {
             0xF0, 0x00, 0x00, 0x4D, 0x02, 0x00, 0x00, 0x00, 0x01,
@@ -159,12 +159,12 @@ int main(int argc, char** argv) {
         };
         std::vector<Patch> bnbDec;
         check(parseSysexStream(kOfficialSingle, sizeof(kOfficialSingle), bnbDec) && bnbDec.size() == 1,
-              "Official Studio Electronics ATCX_BassAndBooty11 single-patch SysEx parses cleanly");
+              "Official ATCX_BassAndBooty11 single-patch SysEx parses cleanly");
         if (bnbDec.size() == 1) {
             const auto reenc = encodeSingleSysex(bnbDec[0]);
             check(reenc.size() == sizeof(kOfficialSingle)
                   && std::memcmp(reenc.data(), kOfficialSingle, sizeof(kOfficialSingle)) == 0,
-                  "Official Studio Electronics single-patch SysEx re-encodes byte-for-byte identically");
+                  "Official single-patch SysEx re-encodes byte-for-byte identically");
             check(bnbDec[0].get(ParamId::NotePriority) == 0, "Official single patch b41=1 decodes as LOW priority");
             check(bnbDec[0].get(ParamId::Env3Dest) == 8, "Official single patch b36=8 decodes as ENV3->O1 PW");
         }
@@ -382,7 +382,7 @@ int main(int argc, char** argv) {
         check(!parseSysexStream(trunc, sizeof(trunc), bad), "Rejects truncated SysEx");
 
         auto wrongMfg = encodeSingleSysex(bank1Patch7);
-        wrongMfg[3] = 0x0Eu; // Alesis/wrong ID
+        wrongMfg[3] = 0x0Eu; // wrong manufacturer ID
         check(!parseSysexStream(wrongMfg.data(), wrongMfg.size(), bad), "Rejects non-00-00-4D manufacturer ID");
 
         auto badDataBit = encodeSingleSysex(bank1Patch7);
@@ -403,9 +403,9 @@ int main(int argc, char** argv) {
         Patch pAcc = makeInitPatch(0);
         pAcc.set(ParamId::Accent303, 64);
         check(hasHardwareExportCaveats(pAcc, details), "303 Accent Macro flags explicit hardware export caveat");
-        Patch pExt = makeInitPatch(0);
-        pExt.set(ParamId::ExtInLevel, 50);
-        check(hasHardwareExportCaveats(pExt, details), "EXT IN Level flags explicit hardware export caveat");
+        Patch pUni = makeInitPatch(0);
+        pUni.set(ParamId::UnisonOn, 1);
+        check(hasHardwareExportCaveats(pUni, details), "Unison mode flags explicit hardware export caveat");
     }
 
     // 7. Zero-allocation MidiOutStreamParser: multi-block SysEx, interleaved realtime clock, running status, overflow.
@@ -486,7 +486,7 @@ int main(int argc, char** argv) {
             if (nm.empty()) allNonEmpty = false;
         }
         check(alanNames.size() == kBankPatchCount && allNonEmpty
-              && alanNames[0] == "BA AlwaysMoog" && alanNames[127] == "LD JP08 48 Uni",
+              && alanNames[0] == "BA AlwaysMini" && alanNames[127] == "LD JP08 48 Uni",
               "Alan_M_ATC1_Bank_A_names.txt has 128 non-empty patch names");
     }
 

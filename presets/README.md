@@ -17,9 +17,9 @@ OpenAM-ATC1 embeds **5 read-only banks (640 slots total)** in `OpenAMATC1Data`:
 - **Format:** Standard 8,202-byte ATC-1/ATC-X bank dump (`F0 00 00 4D 02 00 00 00 00` + `128 × 64 B` + `F7`, no checksum, all payload bytes `0x00–0x7F`).
 - **Companion Names:** Raw ATC-1 SysEx has no embedded patch-name field, so `Alan_M_ATC1_Bank_A_names.txt` provides one patch name per line (128 lines, LF) in slot order `001–128`.
 - **Sources (Alan Marcero original patches):**
-  - Slots `1–100`: **100 Moog Phatty Rev1** patches (`46` `BA`, `45` `LD`, `9` `PLK`; all native mono).
-  - Slots `101–125`: **25 Roland SH-01A** patches (`20` `BA`, `5` `LD`; `12` mono, `9` unison, `4` mono-adapted poly basses).
-  - Slots `126–128`: **3 Roland JP-08** lead patches (`2` solo, `1` unison).
+  - Slots `1–100`: **100 Slim Phatty Rev1** patches (`46` `BA`, `45` `LD`, `9` `PLK`; all native mono).
+  - Slots `101–125`: **25 SH-01A** patches (`20` `BA`, `5` `LD`; `12` mono, `9` unison, `4` mono-adapted poly basses).
+  - Slots `126–128`: **3 JP-08** lead patches (`2` solo, `1` unison).
   - Totals by category: **66** bass (`BA`), **53** lead (`LD`), **9** pluck (`PLK`).
 - **Per-Patch Filter Cartridge Distribution (`raw[55]`):**
   - `MINI` (`0`): **76** (`50` Phatty, `25` SH-01A, `1` JP-08)
@@ -31,4 +31,4 @@ OpenAM-ATC1 embeds **5 read-only banks (640 slots total)** in `OpenAMATC1Data`:
 ## Licenses
 
 - **`Alan_M_ATC1_Bank_A.syx` & `Alan_M_ATC1_Bank_A_names.txt`:** Copyright (C) 2026 Alan Marcero, licensed under the Mozilla Public License 2.0 ([../LICENSE](../LICENSE)).
-- **`atc1_factory_1998_bank1..4.syx`:** Official `01.28.1998` Studio Electronics ATC-1 factory reset banks bundled unmodified from `studioelectronics.com` (see [../docs/SYSEX.md](../docs/SYSEX.md)). Copyright remains with Studio Electronics.
+- **`atc1_factory_1998_bank1..4.syx`:** Official `01.28.1998` ATC-1 factory reset banks bundled unmodified (see [../docs/SYSEX.md](../docs/SYSEX.md)). Copyright remains with the original hardware manufacturer.

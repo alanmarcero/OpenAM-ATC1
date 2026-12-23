@@ -115,28 +115,29 @@ void Atc1EditorDeck::buildLayout() {
     };
 
     // =========================================================================
-    // ROW 1: VCO 1 | VCO 2 | MIXER & X-MOD | CARTRIDGE & VCF | GLOBAL & SYSEX
+    // ROW 1: VCO 1 | VCO 2 | MIXER & X-MOD | CARTRIDGE & VCF | UNISON & POLY | GLOBAL & SYSEX
     // =========================================================================
+    constexpr float kGap1 = 6.0f;
     float cx = 28.0f;
 
     // Card 1: VCO 1 (5 params) - aligns horizontally with VCO 2 wave pads!
     {
-        const auto body = pushCard("VCO 1", atc1::SectionId::Orange, cx, kRow1Y, 216.0f, kRow1H);
+        const auto body = pushCard("VCO 1", atc1::SectionId::Orange, cx, kRow1Y, 184.0f, kRow1H);
         const auto top = body.withHeight(94.0f);
         const auto mid = juce::Rectangle<float>(body.getX(), top.getBottom() + 5.0f, body.getWidth(), 42.0f);
         const auto k = rowSlots(top, 2, 6.0f);
         addKnobSlot(atc1::ParamId::Osc1Freq, k[0]);
         addKnobSlot(atc1::ParamId::Osc1Pw, k[1]);
-        const auto t = rowSlots(mid, 3, 6.0f);
+        const auto t = rowSlots(mid, 3, 5.0f);
         addToggleSlot(atc1::ParamId::Osc1Tri, t[0]);
         addToggleSlot(atc1::ParamId::Osc1Saw, t[1]);
         addToggleSlot(atc1::ParamId::Osc1Pul, t[2]);
-        cx += 216.0f + kGap;
+        cx += 184.0f + kGap1;
     }
 
     // Card 2: VCO 2 (7 params)
     {
-        const auto body = pushCard("VCO 2", atc1::SectionId::Orange, cx, kRow1Y, 290.0f, kRow1H);
+        const auto body = pushCard("VCO 2", atc1::SectionId::Orange, cx, kRow1Y, 242.0f, kRow1H);
         const auto top = body.withHeight(94.0f);
         const auto mid = juce::Rectangle<float>(body.getX(), top.getBottom() + 5.0f, body.getWidth(), 42.0f);
         const auto bot = juce::Rectangle<float>(body.getX(), mid.getBottom() + 5.0f, body.getWidth(), 40.0f);
@@ -144,17 +145,17 @@ void Atc1EditorDeck::buildLayout() {
         addKnobSlot(atc1::ParamId::Osc2Freq, k[0]);
         addKnobSlot(atc1::ParamId::Osc2Fine, k[1]);
         addKnobSlot(atc1::ParamId::Osc2Pw, k[2]);
-        const auto t = rowSlots(mid, 3, 6.0f);
+        const auto t = rowSlots(mid, 3, 5.0f);
         addToggleSlot(atc1::ParamId::Osc2Tri, t[0]);
         addToggleSlot(atc1::ParamId::Osc2Saw, t[1]);
         addToggleSlot(atc1::ParamId::Osc2Pul, t[2]);
         addSegmentedSlot(atc1::ParamId::Osc2Mode, bot, 4);
-        cx += 290.0f + kGap;
+        cx += 242.0f + kGap1;
     }
 
     // Card 3: MIXER & X-MOD (7 params)
     {
-        const auto body = pushCard("MIXER / EXT IN / X-MOD", atc1::SectionId::Blue, cx, kRow1Y, 310.0f, kRow1H);
+        const auto body = pushCard("MIXER / EXT IN / X-MOD", atc1::SectionId::Blue, cx, kRow1Y, 256.0f, kRow1H);
         const auto top = body.withHeight(94.0f);
         const auto bot = juce::Rectangle<float>(body.getX(), top.getBottom() + 4.0f, body.getWidth(), 90.0f);
         const auto k = rowSlots(top, 4, 4.0f);
@@ -163,18 +164,18 @@ void Atc1EditorDeck::buildLayout() {
         addKnobSlot(atc1::ParamId::NoiseLevel, k[2]);
         addKnobSlot(atc1::ParamId::ExtInLevel, k[3]);
 
-        const auto xAmtRect = juce::Rectangle<float>(bot.getX(), bot.getY(), 74.0f, 88.0f);
+        const auto xAmtRect = juce::Rectangle<float>(bot.getX(), bot.getY(), 62.0f, 88.0f);
         addKnobSlot(atc1::ParamId::XModAmount, xAmtRect);
-        const float rx = xAmtRect.getRight() + 8.0f;
+        const float rx = xAmtRect.getRight() + 6.0f;
         const float rw = bot.getRight() - rx;
         addSegmentedSlot(atc1::ParamId::XModDest, juce::Rectangle<float>(rx, bot.getY() + 2.0f, rw, 40.0f), 4);
         addToggleSlot(atc1::ParamId::ExtInThru, juce::Rectangle<float>(rx, bot.getY() + 48.0f, rw, 36.0f));
-        cx += 310.0f + kGap;
+        cx += 256.0f + kGap1;
     }
 
     // Card 4: CARTRIDGE & VCF (6 params)
     {
-        const auto body = pushCard("CARTRIDGE & VCF", atc1::SectionId::Blue, cx, kRow1Y, 336.0f, kRow1H);
+        const auto body = pushCard("CARTRIDGE & VCF", atc1::SectionId::Blue, cx, kRow1Y, 266.0f, kRow1H);
         const auto top = body.withHeight(94.0f);
         const auto mid = juce::Rectangle<float>(body.getX(), top.getBottom() + 5.0f, body.getWidth(), 40.0f);
         const auto bot = juce::Rectangle<float>(body.getX(), mid.getBottom() + 5.0f, body.getWidth(), 40.0f);
@@ -185,18 +186,35 @@ void Atc1EditorDeck::buildLayout() {
         addKnobSlot(atc1::ParamId::Accent303, k[3]);
         addSegmentedSlot(atc1::ParamId::CartridgeType, mid, 4);
         addSegmentedSlot(atc1::ParamId::SemFilterMode, bot, 4);
-        cx += 336.0f + kGap;
+        cx += 266.0f + kGap1;
     }
 
-    // Card 5: GLOBAL & SYSEX (3 params + Bank/Patch readout + INIT / RAND / SYX DUMP utility pads)
+    // Card 5: UNISON & POLY (6 params)
     {
-        const auto body = pushCard("GLOBAL & SYSEX", atc1::SectionId::CoralRed, cx, kRow1Y, 200.0f, kRow1H);
+        const auto body = pushCard("UNISON & POLY", atc1::SectionId::Yellow, cx, kRow1Y, 212.0f, kRow1H);
+        const auto top = body.withHeight(94.0f);
+        const auto mid = juce::Rectangle<float>(body.getX(), top.getBottom() + 5.0f, body.getWidth(), 40.0f);
+        const auto bot = juce::Rectangle<float>(body.getX(), mid.getBottom() + 5.0f, body.getWidth(), 40.0f);
+        const auto k = rowSlots(top, 3, 4.0f);
+        addKnobSlot(atc1::ParamId::UnisonVoices, k[0]);
+        addKnobSlot(atc1::ParamId::UnisonDetune, k[1]);
+        addKnobSlot(atc1::ParamId::UnisonSpread, k[2]);
+        const auto t = rowSlots(mid, 2, 6.0f);
+        addToggleSlot(atc1::ParamId::UnisonOn, t[0]);
+        addToggleSlot(atc1::ParamId::UnisonPoly, t[1]);
+        addSegmentedSlot(atc1::ParamId::UnisonAnalog, bot, 3);
+        cx += 212.0f + kGap1;
+    }
+
+    // Card 6: GLOBAL & SYSEX (3 params + Bank/Patch readout + INIT / RAND / SYX DUMP utility pads)
+    {
+        const auto body = pushCard("GLOBAL & SYSEX", atc1::SectionId::CoralRed, cx, kRow1Y, 194.0f, kRow1H);
         const auto top = body.withHeight(94.0f);
         const auto mid = juce::Rectangle<float>(body.getX(), top.getBottom() + 5.0f, body.getWidth(), 40.0f);
         const auto bot = juce::Rectangle<float>(body.getX(), mid.getBottom() + 6.0f, body.getWidth(), 38.0f);
-        addKnobSlot(atc1::ParamId::MasterTune, juce::Rectangle<float>(top.getX(), top.getY(), 80.0f, 94.0f));
-        const float rx = top.getX() + 84.0f;
-        const float rw = body.getWidth() - 84.0f;
+        addKnobSlot(atc1::ParamId::MasterTune, juce::Rectangle<float>(top.getX(), top.getY(), 72.0f, 94.0f));
+        const float rx = top.getX() + 76.0f;
+        const float rw = body.getWidth() - 76.0f;
         addMenuSlot(atc1::ParamId::MidiChannel, juce::Rectangle<float>(rx, top.getY(), rw, 44.0f));
         bankPatchBounds_ = juce::Rectangle<float>(rx, top.getY() + 48.0f, rw, 44.0f);
         bankPatchPillBounds_ = juce::Rectangle<float>(bankPatchBounds_.getX() + 2.0f, bankPatchBounds_.getY() + 15.0f,
@@ -367,7 +385,7 @@ void Atc1EditorDeck::paint(juce::Graphics& g,
     g.setFont(fontHeader(12.2f));
     g.drawText(kTrademarkFree
                    ? "FULL PARAMETER EDITOR  //  OPENAM-ATC1 EXPANSION"
-                   : "FULL PARAMETER EDITOR  //  STUDIO ELECTRONICS ATC-1",
+                   : "FULL PARAMETER EDITOR  //  OPENAM-ATC1",
                headerBounds_.withWidth(410.0f), juce::Justification::centredLeft, false);
 
     // Recessed inspection readout pill.
@@ -447,8 +465,8 @@ void Atc1EditorDeck::paint(juce::Graphics& g,
         g.setColour(sectionColour(atc1::SectionId::Orange).withAlpha(0.28f));
         g.drawRoundedRectangle(specStrip, 3.0f, 0.9f);
         g.setColour(juce::Colour(kColInkDim));
-        g.setFont(fontPad(9.0f));
-        g.drawText("DISCRETE VCO 1  //  SIMULTANEOUS WAVES", specStrip, juce::Justification::centred, false);
+        g.setFont(fontPad(8.8f));
+        g.drawText("VCO 1  //  SIMULTANEOUS WAVES", specStrip, juce::Justification::centred, false);
     }
 
     // Paint all 71 parameter controls.

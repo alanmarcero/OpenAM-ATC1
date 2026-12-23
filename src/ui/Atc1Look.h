@@ -11,7 +11,7 @@ namespace atc1ui {
 
 inline constexpr bool kTrademarkFree = atc1::kTrademarkFree;
 
-// Render palette measured from Black Classic Studio Electronics ATC-1 reference photos.
+// Render palette measured from Black Classic ATC-1 reference photos.
 inline constexpr uint32_t kColChassis      = 0xff17191e;
 inline constexpr uint32_t kColChassisHi    = 0xff22252d;
 inline constexpr uint32_t kColChassisLo    = 0xff101216;

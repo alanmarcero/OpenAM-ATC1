@@ -50,7 +50,7 @@ bool decodePatchRaw(const uint8_t* raw64, size_t len, Patch& outPatch,
 // Mutates only the field bits for `id` inside `patch.raw`, leaving unknown/reserved bytes untouched.
 void applyParamToRaw(Patch& patch, ParamId id, int val);
 
-// Encodes `patch.raw` verbatim into the official 74-byte Studio Electronics single-patch dump
+// Encodes `patch.raw` verbatim into the official 74-byte ATC-1 single-patch dump
 // (F0 00 00 4D 02 00 00 00 01 <64 bytes> F7, verified against ATCX_BassAndBooty11.mid).
 std::vector<uint8_t> encodeSingleSysex(const Patch& patch);
 

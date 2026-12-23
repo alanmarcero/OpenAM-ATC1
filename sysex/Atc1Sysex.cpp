@@ -373,13 +373,19 @@ void applyParamToRaw(Patch& patch, ParamId id, int val) {
         case ParamId::PatchVolume:
         case ParamId::MasterTune:
         case ParamId::MidiChannel:
+        case ParamId::UnisonOn:
+        case ParamId::UnisonPoly:
+        case ParamId::UnisonAnalog:
+        case ParamId::UnisonVoices:
+        case ParamId::UnisonDetune:
+        case ParamId::UnisonSpread:
         case ParamId::Count:
             return;
     }
 }
 
 std::vector<uint8_t> encodeSingleSysex(const Patch& patch) {
-    // Verified official Studio Electronics 74-byte single-patch dump header (ATCX_BassAndBooty11.mid):
+    // Verified official 74-byte ATC-1 single-patch dump header (ATCX_BassAndBooty11.mid):
     // F0 00 00 4D 02 00 00 00 01 <64 raw bytes> F7.
     std::vector<uint8_t> out(kSingleDumpBytes, 0u);
     out[0] = 0xF0u;
@@ -456,7 +462,7 @@ bool parseSysexStream(const uint8_t* data, size_t len, std::vector<Patch>& outPa
             continue;
         }
 
-        // Official Studio Electronics 74-byte single-patch dump: F0 00 00 4D 02 00 00 00 01 <64B> F7.
+        // Official 74-byte ATC-1 single-patch dump: F0 00 00 4D 02 00 00 00 01 <64B> F7.
         if (msgLen == kSingleDumpBytes && msg[5] == kCmdBankDump && msg[8] == kCountSingleDump) {
             Patch p;
             const int bHint = msg[kBankHeaderBytes + 55] <= 3u ? int(msg[kBankHeaderBytes + 55]) : 0;
@@ -639,6 +645,9 @@ bool hasHardwareExportCaveats(const Patch& patch, std::string& outDetails) {
     }
     if (patch.get(ParamId::ModWheelDepth) < 0 || patch.get(ParamId::AftertouchDepth) < 0) {
         outDetails += "Negative Mod Wheel / Aftertouch polarity; ";
+    }
+    if (patch.get(ParamId::UnisonOn) != 0 || patch.get(ParamId::UnisonPoly) != 0) {
+        outDetails += "Multi-voice Unison / Poly mode; ";
     }
     if (outDetails.size() >= 2) {
         outDetails.resize(outDetails.size() - 2);

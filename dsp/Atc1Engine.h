@@ -4,6 +4,7 @@
 
 #include "../src/Atc1Params.h"
 #include "../sysex/Atc1Sysex.h"
+#include "AnalogUnison.h"
 #include "Atc1Filters.h"
 
 #include <array>
@@ -84,48 +85,51 @@ public:
         return lut[static_cast<size_t>(std::clamp(val0to127, 0, 127))];
     }
 
-    double process(int atk, int dec, int sus, int rel) {
-        if (stage_ == Stage::Idle) {
-            value_ = 0.0;
+    double stepState(Stage& stage, double& value, int atk, int dec, int sus, int rel) const noexcept {
+        if (stage == Stage::Idle) {
+            value = 0.0;
             return 0.0;
         }
-        if (!tablesReady_) setSampleRate(sampleRate_);
-
         const double susLvl = std::clamp(double(sus) / 127.0, 0.0, 1.0);
 
-        if (stage_ == Stage::Attack) {
+        if (stage == Stage::Attack) {
             const double alpha = atkAlpha_[static_cast<size_t>(std::clamp(atk, 0, 127))];
-            value_ += (1.25 - value_) * alpha;
-            if (value_ >= 1.0) {
-                value_ = 1.0;
-                stage_ = Stage::Decay;
+            value += (1.25 - value) * alpha;
+            if (value >= 1.0) {
+                value = 1.0;
+                stage = Stage::Decay;
             }
-            return value_;
+            return value;
         }
 
-        if (stage_ == Stage::Decay) {
+        if (stage == Stage::Decay) {
             const double alpha = decAlpha_[static_cast<size_t>(std::clamp(dec, 0, 127))];
-            value_ += (susLvl - value_) * alpha;
-            if (std::abs(value_ - susLvl) < 1e-4) {
-                value_ = susLvl;
-                stage_ = Stage::Sustain;
+            value += (susLvl - value) * alpha;
+            if (std::abs(value - susLvl) < 1e-4) {
+                value = susLvl;
+                stage = Stage::Sustain;
             }
-            return value_;
+            return value;
         }
 
-        if (stage_ == Stage::Sustain) {
-            value_ += (susLvl - value_) * susAlpha_;
-            return value_;
+        if (stage == Stage::Sustain) {
+            value += (susLvl - value) * susAlpha_;
+            return value;
         }
 
         // Release
         const double alpha = decAlpha_[static_cast<size_t>(std::clamp(rel, 0, 127))];
-        value_ += (0.0 - value_) * alpha;
-        if (value_ < 1e-5) {
-            value_ = 0.0;
-            stage_ = Stage::Idle;
+        value += (0.0 - value) * alpha;
+        if (value < 1e-5) {
+            value = 0.0;
+            stage = Stage::Idle;
         }
-        return value_;
+        return value;
+    }
+
+    double process(int atk, int dec, int sus, int rel) {
+        if (!tablesReady_) setSampleRate(sampleRate_);
+        return stepState(stage_, value_, atk, dec, sus, rel);
     }
 
 private:
@@ -277,6 +281,7 @@ private:
 class Atc1Engine {
 public:
     static constexpr size_t kScopeSize = 256;
+    static constexpr int kMaxVoices = 16;
 
     Atc1Engine();
 
@@ -303,6 +308,10 @@ public:
     void onMidiClockTick();
     void setPressureEnabled(bool enabled) noexcept { pressureEnabled_ = enabled; }
     void setGlideDefeatMask(uint8_t mask) noexcept { glideDefeatMask_ = static_cast<uint8_t>(mask & 0x07u); }
+    void setUnisonBody(float body) noexcept { unisonBody_ = std::clamp(body, 0.0f, 1.0f); }
+    void setUnisonVintage(float vintage) noexcept { unisonVintage_ = std::clamp(vintage, 0.0f, 1.0f); }
+    float unisonBody() const noexcept { return unisonBody_; }
+    float unisonVintage() const noexcept { return unisonVintage_; }
 
     // Renders mono synth + optional external mono/summed audio input into stereo float outputs.
     void processBlock(float* outL, float* outR, const float* extIn, int numSamples, float masterGain = 1.0f);
@@ -326,13 +335,79 @@ private:
         bool physicallyDown = false;
     };
 
+    struct PolyVoice {
+        FilterCartridgeBank filters;
+        openam_unison::Body body;
+        openam_unison::Transition transition;
+        uint64_t lastActiveSample = 0;
+        uint32_t groupOrder = 0;
+        uint32_t noiseRng = 0xA7C1CAFEu;
+        double osc1Phase = 0.0;
+        double osc2Phase = 0.0;
+        double osc2SyncBlep = 0.0;
+        double lastOsc1Hz = 130.81;
+        double lastOsc2Hz = 130.81;
+        double noiseLp1 = 0.0;
+        double noiseLp2 = 0.0;
+        double accentWow = 0.0;
+        double env1Val = 0.0;
+        double env2Val = 0.0;
+        double env3Val = 0.0;
+        double targetPitch = 60.0;
+        double glideRampPitch = 60.0;
+        double glidePitch = 60.0;
+        float panL = 1.0f;
+        float panR = 1.0f;
+        float centerGain = 1.0f;
+        float wander1 = 0.0f;
+        float wander2 = 0.0f;
+        int note = 60;
+        int velocity = 100;
+        int slot = 0;
+        int stackCount = 1;
+        uint8_t tuneCountdown = 0;
+        ExpAdsr::Stage env1Stage = ExpAdsr::Stage::Idle;
+        ExpAdsr::Stage env2Stage = ExpAdsr::Stage::Idle;
+        ExpAdsr::Stage env3Stage = ExpAdsr::Stage::Idle;
+        bool osc2SyncSkip = false;
+        bool gateOpen = false;
+        bool sustained = false;
+        bool freshTrigger = false;
+
+        bool isActive() const noexcept {
+            return gateOpen || env2Stage != ExpAdsr::Stage::Idle;
+        }
+    };
+
+    bool isMultiMode() const noexcept {
+        return params_[static_cast<size_t>(ParamId::UnisonOn)] != 0
+            || params_[static_cast<size_t>(ParamId::UnisonPoly)] != 0;
+    }
+    bool isPolyMode() const noexcept {
+        return params_[static_cast<size_t>(ParamId::UnisonPoly)] != 0;
+    }
+    int activeStackSize() const noexcept {
+        return params_[static_cast<size_t>(ParamId::UnisonOn)] != 0
+            ? std::clamp(params_[static_cast<size_t>(ParamId::UnisonVoices)], 2, kMaxVoices)
+            : 1;
+    }
+
     int selectPriorityNote() const;
     int selectEvictNote() const;
     void applyNoteSelection(int prevNote, bool isFreshKeyOn, bool wasSustainedOnly);
     void snapVoiceSmoothers();
     void updateHeldMasks();
+    void resetMultiVoices();
+    void releaseAllMultiVoices();
+    void wakeCardPhases(PolyVoice& v) noexcept;
+    void triggerStackCards(const int* cardIndices, int count, int midiNote, int velocity,
+                           double startPitch, bool useGlide, uint32_t groupOrder);
+    void polyNoteOn(int midiNote, int velocity);
+    void polyNoteOff(int midiNote);
+    void syncPolyGateState() noexcept;
 
     double processOneSample(double extSample, double masterGain = 1.0);
+    void processMultiVoiceSample(double extSample, double masterGain, float& outSampleL, float& outSampleR);
 
     double masterGainCur_ = -1.0;
     double masterGainTarget_ = 1.0;
@@ -430,6 +505,27 @@ private:
     uint64_t heldMaskHi_ = 0;
     std::array<float, kScopeSize> scope_{};
     size_t scopeWriteIdx_ = 0;
+
+    // 16-card Analog Unison & Polyphonic voice bank (shares ExpAdsr alpha tables; zero heap allocation).
+    std::array<PolyVoice, kMaxVoices> polyVoices_{};
+    openam_unison::SumStage sumStage_{};
+    float unisonBody_ = 1.0f;
+    float unisonVintage_ = 1.0f;
+    uint32_t unisonSeed_ = 0xA7C12026u;
+    uint32_t polyGroupCounter_ = 0;
+    uint64_t polyPhysLo_ = 0;
+    uint64_t polyPhysHi_ = 0;
+    int activeMultiVoices_ = 0;
+    int lastPolyNote_ = -1;
+    double lastMultiEnv3Mod_ = 0.0;
+    double outHpLX1_ = 0.0;
+    double outHpLY1_ = 0.0;
+    double outHpLX2_ = 0.0;
+    double outHpLY2_ = 0.0;
+    double outHpRX1_ = 0.0;
+    double outHpRY1_ = 0.0;
+    double outHpRX2_ = 0.0;
+    double outHpRY2_ = 0.0;
 };
 
 } // namespace atc1

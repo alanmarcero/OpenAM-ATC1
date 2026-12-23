@@ -18,6 +18,13 @@ constexpr float kCartY = 300.0f;
 constexpr float kCartH = 140.0f;
 constexpr float kKeyDeckY = 440.0f;
 constexpr float kKeyDeckH = 244.0f;
+constexpr float kAccTrackOff = 58.0f;
+constexpr float kAccTrackW = 94.0f;
+constexpr atc1::ParamId kUnisonKnobParams[3] = {
+    atc1::ParamId::UnisonVoices,
+    atc1::ParamId::UnisonDetune,
+    atc1::ParamId::UnisonSpread
+};
 
 // Uniform scale from measured 2U hardware mm (482.6 x 88.9 mm) centered in 1440 x 256 logical px.
 constexpr float kPxPerMm = kFaceH / 88.9f;
@@ -108,6 +115,7 @@ void Atc1Panel::setExpanded(bool expanded, bool notifyParent) {
     endActiveParamGesture();
     dragMode_ = DragMode::None;
     dragEditorSlot_ = -1;
+    dragUnisonKnob_ = -1;
     expanded_ = expanded;
     processor_.setEditorExpanded(expanded);
     cachedBgScaleKey_ = -1;
@@ -222,15 +230,23 @@ void Atc1Panel::buildGeometry() {
         };
     }
 
-    // Deck 2: 1U Visual 4-Cartridge Switcher Bay (y = 300..440).
-    cartSlotRects_[0] = {  86.0f, kCartY + 15.0f, 260.0f, 73.0f };
-    cartSlotRects_[1] = { 358.0f, kCartY + 15.0f, 260.0f, 73.0f };
-    cartSlotRects_[2] = { 822.0f, kCartY + 15.0f, 260.0f, 73.0f };
-    cartSlotRects_[3] = { 1094.0f, kCartY + 15.0f, 260.0f, 73.0f };
-    medallionRect_    = { kLogicalW * 0.5f - 35.0f, kCartY + 11.0f, 70.0f, 70.0f };
-    semModBarRect_    = { 358.0f, kCartY + 96.0f, 260.0f, 32.0f };
-    accent303BarRect_ = { 822.0f, kCartY + 96.0f, 260.0f, 32.0f };
-    scopeRect_        = { 634.0f, kCartY + 96.0f, 172.0f, 32.0f };
+    // Deck 2: 1U Visual 4-Cartridge Switcher Bay + Hardware UNISON & POLY Section (y = 300..440).
+    cartSlotRects_[0] = {  86.0f, kCartY + 15.0f, 192.0f, 73.0f };
+    cartSlotRects_[1] = { 286.0f, kCartY + 15.0f, 192.0f, 73.0f };
+    medallionRect_    = { 485.0f, kCartY + 15.0f,  62.0f, 62.0f };
+    cartSlotRects_[2] = { 554.0f, kCartY + 15.0f, 192.0f, 73.0f };
+    cartSlotRects_[3] = { 754.0f, kCartY + 15.0f, 192.0f, 73.0f };
+    scopeRect_        = {  86.0f, kCartY + 96.0f, 192.0f, 32.0f };
+    semModBarRect_    = { 286.0f, kCartY + 96.0f, 192.0f, 32.0f };
+    accent303BarRect_ = { 554.0f, kCartY + 96.0f, 192.0f, 32.0f };
+
+    unisonFrameRect_     = {  958.0f, kCartY +  9.0f, 394.0f, 122.0f };
+    unisonBtnRect_       = {  968.0f, kCartY + 34.0f,  78.0f,  40.0f };
+    polyBtnRect_         = { 1052.0f, kCartY + 34.0f,  78.0f,  40.0f };
+    analogBtnRect_       = {  968.0f, kCartY + 80.0f, 162.0f,  40.0f };
+    unisonKnobRects_[0]  = { 1140.0f, kCartY + 26.0f,  64.0f,  98.0f };
+    unisonKnobRects_[1]  = { 1209.0f, kCartY + 26.0f,  64.0f,  98.0f };
+    unisonKnobRects_[2]  = { 1278.0f, kCartY + 26.0f,  64.0f,  98.0f };
 
     // Deck 3: Keyboard & Wheels Deck (y = 440..684).
     wheelBayRect_   = { 44.0f, kKeyDeckY + 12.0f, 176.0f, 220.0f };
@@ -520,7 +536,7 @@ void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
     drawRackScrew(g, kLogicalW - earW * 0.5f, kCartY + 32.0f, 5.8f, 0.15f);
     drawRackScrew(g, kLogicalW - earW * 0.5f, kCartY + 108.0f, 5.8f, 0.78f);
 
-    // Central circular blue/yellow STUDIO ELECTRONICS SELECTOR medallion (clickable to cycle cartridges).
+    // Central circular blue/yellow OPENAM-ATC1 SELECTOR medallion (clickable to cycle cartridges).
     const float medCx = medallionRect_.getCentreX();
     const float medCy = medallionRect_.getCentreY();
     const float medR = medallionRect_.getWidth() * 0.5f;
@@ -534,43 +550,56 @@ void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
     g.setColour(sectionColour(atc1::SectionId::Yellow).withAlpha(0.88f));
     g.drawEllipse(medCx - medR, medCy - medR, medR * 2.0f, medR * 2.0f, 1.8f);
     g.setColour(juce::Colour(0xff9ad2ff));
-    g.setFont(fontPad(7.5f));
+    g.setFont(fontPad(7.0f));
     g.drawText(selectorMedallionTop(),
-               juce::Rectangle<float>(medCx - medR + 4.0f, medCy - 16.0f, (medR - 4.0f) * 2.0f, 12.0f),
+               juce::Rectangle<float>(medCx - medR + 4.0f, medCy - 15.0f, (medR - 4.0f) * 2.0f, 11.0f),
                juce::Justification::centred, false);
     g.setColour(sectionColour(atc1::SectionId::Yellow));
-    g.setFont(fontHeader(10.6f));
+    g.setFont(fontHeader(9.8f));
     g.drawText(selectorMedallionBottom(),
-               juce::Rectangle<float>(medCx - medR + 4.0f, medCy - 3.0f, (medR - 4.0f) * 2.0f, 14.0f),
+               juce::Rectangle<float>(medCx - medR + 4.0f, medCy - 3.0f, (medR - 4.0f) * 2.0f, 13.0f),
                juce::Justification::centred, false);
     g.setColour(juce::Colour(kColInkLight).withAlpha(0.75f));
-    g.setFont(fontPad(7.8f));
+    g.setFont(fontPad(7.4f));
     g.drawText("PRESS",
-               juce::Rectangle<float>(medCx - medR + 6.0f, medCy + 12.0f, (medR - 6.0f) * 2.0f, 11.0f),
+               juce::Rectangle<float>(medCx - medR + 6.0f, medCy + 11.0f, (medR - 6.0f) * 2.0f, 10.0f),
                juce::Justification::centred, false);
-    if (!kTrademarkFree) {
-        g.setColour(juce::Colour(kColWordmarkBlue).withAlpha(0.92f));
-        g.setFont(fontPad(7.6f).italicised());
-        g.drawText("THE FUTURE OF ANALOG",
-                   juce::Rectangle<float>(medCx - 80.0f, kCartY + 84.5f, 160.0f, 10.0f),
-                   juce::Justification::centred, false);
-    }
 
-    // Etched spec plates under MINI (slot 0) and 2600 (slot 3).
-    auto drawSpecPlate = [&](juce::Rectangle<float> r, const juce::String& txt, juce::Colour accent) {
+    // Etched spec plate under 2600 (slot 3).
+    {
+        const juce::Rectangle<float> r(754.0f, kCartY + 96.0f, 192.0f, 32.0f);
         g.setColour(juce::Colour(0xff101217));
         g.fillRoundedRectangle(r, 3.0f);
-        g.setColour(accent.withAlpha(0.38f));
+        g.setColour(cartridgeAccent(3).withAlpha(0.38f));
         g.drawRoundedRectangle(r, 3.0f, 0.9f);
         g.setColour(juce::Colour(kColInkDim));
-        g.setFont(fontPad(10.0f));
-        g.drawText(txt, r, juce::Justification::centred, false);
-    };
-    drawSpecPlate({ 86.0f, kCartY + 96.0f, 260.0f, 32.0f },
-                  "24 dB/OCT LADDER  //  SELF-OSC > 100", cartridgeAccent(0));
-    drawSpecPlate({ 1094.0f, kCartY + 96.0f, 260.0f, 32.0f },
-                  kTrademarkFree ? "24 dB/OCT 4-POLE  //  OPEN > 20 kHz" : "24 dB/OCT 4072  //  OPEN > 20 kHz",
-                  cartridgeAccent(3));
+        g.setFont(fontPad(9.6f));
+        g.drawText(kTrademarkFree ? "24 dB 4-POLE  //  > 20 kHz" : "24 dB 4072  //  > 20 kHz",
+                   r, juce::Justification::centred, false);
+    }
+
+    // Machined divider & static frame for the Front-Panel UNISON & POLY Hardware Section.
+    g.setColour(juce::Colour(kColSeamDark));
+    g.drawLine(952.0f, kCartY + 8.0f, 952.0f, kCartY + kCartH - 6.0f, 1.4f);
+    g.setColour(juce::Colour(0x20ffffff));
+    g.drawLine(953.4f, kCartY + 8.0f, 953.4f, kCartY + kCartH - 6.0f, 0.8f);
+
+    g.setColour(juce::Colour(0xff12151b));
+    g.fillRoundedRectangle(unisonFrameRect_, 4.0f);
+    const auto uniHdr = unisonFrameRect_.withHeight(20.0f);
+    g.setColour(sectionColour(atc1::SectionId::Yellow).withAlpha(0.14f));
+    g.fillRoundedRectangle(uniHdr, 3.5f);
+    g.setColour(juce::Colour(kColHairline).withAlpha(0.75f));
+    g.drawRoundedRectangle(unisonFrameRect_, 4.0f, 1.15f);
+    g.setColour(juce::Colour(kColHairline).withAlpha(0.28f));
+    g.drawLine(unisonFrameRect_.getX() + 1.0f, uniHdr.getBottom(),
+               unisonFrameRect_.getRight() - 1.0f, uniHdr.getBottom(), 0.9f);
+    g.setColour(juce::Colour(kColInkLight));
+    g.setFont(fontHeader(11.4f));
+    g.drawText("UNISON", uniHdr.reduced(10.0f, 0.0f), juce::Justification::centredLeft, false);
+    g.setColour(juce::Colour(kColInkDim));
+    g.setFont(fontPad(8.8f));
+    g.drawText("16-VOICE ANALOG STACK", uniHdr.reduced(10.0f, 0.0f), juce::Justification::centredRight, false);
 
     // =========================================================================
     // DECK 3: KEYBOARD & WHEELS CHASSIS + END CHEEKS (y = 440..684)
@@ -855,10 +884,10 @@ void Atc1Panel::paintCartridgeBayDynamic(juce::Graphics& g) const {
         g.drawRoundedRectangle(semModBarRect_, 3.0f, 1.0f);
 
         g.setColour(juce::Colour(kColInkDim).withAlpha(alpha));
-        g.setFont(fontPad(9.2f));
-        g.drawText("SVF MOD", semModBarRect_.withWidth(54.0f), juce::Justification::centred, false);
+        g.setFont(fontPad(9.0f));
+        g.drawText("SVF MOD", semModBarRect_.withWidth(46.0f), juce::Justification::centred, false);
 
-        const auto segArea = semModBarRect_.withTrimmedLeft(56.0f).reduced(2.0f, 3.0f);
+        const auto segArea = semModBarRect_.withTrimmedLeft(48.0f).reduced(2.0f, 3.0f);
         const float sw = segArea.getWidth() * 0.25f;
         for (int m = 0; m < 4; ++m) {
             const juce::Rectangle<float> cell(segArea.getX() + static_cast<float>(m) * sw, segArea.getY(), sw, segArea.getHeight());
@@ -889,12 +918,12 @@ void Atc1Panel::paintCartridgeBayDynamic(juce::Graphics& g) const {
         g.drawRoundedRectangle(accent303BarRect_, 3.0f, 1.0f);
 
         g.setColour(juce::Colour(kColInkLight).withAlpha(alpha));
-        g.setFont(fontPad(9.4f));
-        g.drawText("ACCENT (CC119)", accent303BarRect_.withWidth(86.0f), juce::Justification::centred, false);
+        g.setFont(fontPad(9.0f));
+        g.drawText("ACCENT", accent303BarRect_.withWidth(kAccTrackOff - 2.0f), juce::Justification::centred, false);
 
-        const auto track = juce::Rectangle<float>(accent303BarRect_.getX() + 90.0f,
+        const auto track = juce::Rectangle<float>(accent303BarRect_.getX() + kAccTrackOff,
                                                   accent303BarRect_.getCentreY() - 4.0f,
-                                                  122.0f, 8.0f);
+                                                  kAccTrackW, 8.0f);
         g.setColour(juce::Colour(0xff1e222b));
         g.fillRoundedRectangle(track, 3.0f);
         if (norm > 0.005f) {
@@ -902,10 +931,97 @@ void Atc1Panel::paintCartridgeBayDynamic(juce::Graphics& g) const {
             g.fillRoundedRectangle(track.withWidth(track.getWidth() * norm), 3.0f);
         }
         g.setColour(juce::Colour(kColInkLight).withAlpha(alpha));
-        g.setFont(fontMono(10.0f));
+        g.setFont(fontMono(9.6f));
         g.drawText(juce::String(acc),
-                   juce::Rectangle<float>(track.getRight() + 4.0f, accent303BarRect_.getY(), 40.0f, accent303BarRect_.getHeight()),
+                   juce::Rectangle<float>(track.getRight() + 3.0f, accent303BarRect_.getY(),
+                                          accent303BarRect_.getRight() - track.getRight() - 5.0f,
+                                          accent303BarRect_.getHeight()),
                    juce::Justification::centred, false);
+    }
+
+    // Front-Panel UNISON & POLY Hardware Controls ([UNISON], [POLY], [ANALOG], VOICES, DETUNE, SPREAD).
+    {
+        auto drawUniToggle = [&](juce::Rectangle<float> r, const char* label, bool on,
+                                 juce::Colour accent, bool hov) {
+            g.setColour(on ? accent.withAlpha(0.24f) : juce::Colour(hov ? 0xff1e222b : 0xff161920));
+            g.fillRoundedRectangle(r, 3.0f);
+            g.setColour(on ? accent : accent.withAlpha(hov ? 0.72f : 0.44f));
+            g.drawRoundedRectangle(r, 3.0f, on ? 1.3f : 0.95f);
+            drawJewelLed(g, r.getX() + 11.0f, r.getCentreY(), 2.8f, on,
+                         on ? accent.brighter(0.2f) : juce::Colour(kColLedLit));
+            g.setColour(on ? juce::Colours::white : juce::Colour(kColInkLight).withAlpha(0.86f));
+            g.setFont(fontPad(10.0f));
+            g.drawText(label, r.withTrimmedLeft(20.0f).withTrimmedRight(4.0f),
+                       juce::Justification::centred, false);
+        };
+
+        const bool uniOn = snap_.paramValue(atc1::ParamId::UnisonOn) != 0;
+        const bool polyOn = snap_.paramValue(atc1::ParamId::UnisonPoly) != 0;
+        const int modelVal = snap_.paramValue(atc1::ParamId::UnisonAnalog);
+        const bool analogOn = (modelVal != 0);
+
+        drawUniToggle(unisonBtnRect_, "UNISON", uniOn,
+                      sectionColour(atc1::SectionId::Yellow), hoveredUnisonCtrl_ == 0);
+        drawUniToggle(polyBtnRect_, "POLY", polyOn,
+                      sectionColour(atc1::SectionId::CoralRed), hoveredUnisonCtrl_ == 1);
+
+        // [ANALOG] mode button with glowing jewel LED + recessed mode readout pill (A60 / FULL / CLS).
+        {
+            const auto& r = analogBtnRect_;
+            const auto accent = sectionColour(atc1::SectionId::SageGreen);
+            const bool hov = (hoveredUnisonCtrl_ == 2);
+            g.setColour(analogOn ? accent.withAlpha(0.20f) : juce::Colour(hov ? 0xff1e222b : 0xff161920));
+            g.fillRoundedRectangle(r, 3.0f);
+            g.setColour(analogOn ? accent : accent.withAlpha(hov ? 0.72f : 0.44f));
+            g.drawRoundedRectangle(r, 3.0f, analogOn ? 1.3f : 0.95f);
+            drawJewelLed(g, r.getX() + 12.0f, r.getCentreY(), 2.8f, analogOn,
+                         analogOn ? accent.brighter(0.22f) : juce::Colour(kColLedLit));
+
+            g.setColour(analogOn ? juce::Colours::white : juce::Colour(kColInkLight).withAlpha(0.84f));
+            g.setFont(fontPad(10.0f));
+            g.drawText("ANALOG", r.withTrimmedLeft(22.0f).withWidth(68.0f),
+                       juce::Justification::centredLeft, false);
+
+            const juce::Rectangle<float> modePill(r.getRight() - 64.0f, r.getCentreY() - 10.5f, 56.0f, 21.0f);
+            g.setColour(juce::Colour(kColPillBg));
+            g.fillRoundedRectangle(modePill, 2.5f);
+            g.setColour(accent.withAlpha(analogOn ? 0.80f : 0.35f));
+            g.drawRoundedRectangle(modePill, 2.5f, 0.85f);
+            g.setColour(analogOn ? accent.brighter(0.32f) : juce::Colour(kColInkDim));
+            g.setFont(fontMono(9.8f));
+            g.drawText(atc1::formatValue(atc1::spec(atc1::ParamId::UnisonAnalog), modelVal),
+                       modePill, juce::Justification::centred, false);
+        }
+
+        // VOICES, DETUNE, SPREAD knobs.
+        for (int k = 0; k < 3; ++k) {
+            const auto pid = kUnisonKnobParams[k];
+            const auto& sp = atc1::spec(pid);
+            const auto& r = unisonKnobRects_[static_cast<size_t>(k)];
+            const int val = snap_.paramValue(pid);
+            const float norm = atc1::paramToNorm(sp, val);
+            const auto accent = sectionColour(sp.sectionId);
+            const bool hov = (hoveredUnisonCtrl_ == 3 + k)
+                          || (dragMode_ == DragMode::UnisonKnob && dragUnisonKnob_ == k);
+            const bool dimmed = !uniOn;
+
+            g.setColour(juce::Colour(kColInkLight).withAlpha(dimmed ? 0.62f : 0.94f));
+            g.setFont(fontPad(9.6f));
+            g.drawText(sp.shortLabel, juce::Rectangle<float>(r.getX(), r.getY(), r.getWidth(), 13.0f),
+                       juce::Justification::centred, false);
+
+            drawEditorKnob(g, r.getCentreX(), r.getY() + 45.0f, 16.5f,
+                           norm, false, accent, dimmed, hov);
+
+            const juce::Rectangle<float> pill(r.getX() + 4.0f, r.getBottom() - 18.0f, r.getWidth() - 8.0f, 15.0f);
+            g.setColour(juce::Colour(kColPillBg));
+            g.fillRoundedRectangle(pill, 2.5f);
+            g.setColour(hov ? accent.withAlpha(0.82f) : juce::Colour(0xff282d38));
+            g.drawRoundedRectangle(pill, 2.5f, 0.8f);
+            g.setColour(juce::Colour(kColInkLight).withAlpha(dimmed ? 0.58f : 0.95f));
+            g.setFont(fontMono(9.6f));
+            g.drawText(atc1::formatValue(sp, val), pill, juce::Justification::centred, false);
+        }
     }
 
     // Recessed smoked-glass mini oscilloscope strip (strictly frozen/flat in deterministic snapshots).
@@ -1072,6 +1188,7 @@ bool Atc1Panel::snapshotsDiffer(const OpenAMAtc1Processor::UiSnapshot& a,
     if (a.heldNotesLo != b.heldNotesLo || a.heldNotesHi != b.heldNotesHi) return true;
     if (a.isLearningCc != b.isLearningCc || a.learningParamId != b.learningParamId) return true;
     if (a.editorExpanded != b.editorExpanded || a.stateRevision != b.stateRevision || a.ccRevision != b.ccRevision) return true;
+    if (std::abs(a.unisonBody - b.unisonBody) > 1e-4f || std::abs(a.unisonVintage - b.unisonVintage) > 1e-4f) return true;
     if (deterministicSnapshot_) return false;
     if (a.midiLedLit != b.midiLedLit) return true;
     if (std::abs(a.peakL - b.peakL) > 0.005f || std::abs(a.peakR - b.peakR) > 0.005f) return true;
@@ -1172,7 +1289,68 @@ void Atc1Panel::openUnifiedMenu(const juce::String& apvtsId, juce::Rectangle<flo
     endActiveParamGesture();
     dragMode_ = DragMode::None;
     dragEditorSlot_ = -1;
+    dragUnisonKnob_ = -1;
     processor_.midiCc().showMenuAt(apvtsId, logicalToScreenRect(logicalAnchor), *this);
+}
+
+void Atc1Panel::openUnisonModelMenu() {
+    endActiveParamGesture();
+    dragMode_ = DragMode::None;
+    dragEditorSlot_ = -1;
+    dragUnisonKnob_ = -1;
+
+    const int curModel = snap_.paramValue(atc1::ParamId::UnisonAnalog);
+    const int curBodyPct = juce::roundToInt(snap_.unisonBody * 100.0f);
+    const int curVintPct = juce::roundToInt(snap_.unisonVintage * 100.0f);
+
+    juce::PopupMenu menu;
+    menu.addSectionHeader("UNISON MODEL");
+    menu.addItem(10, "Analog (60% Detune)", true, curModel == 1);
+    menu.addItem(11, "Analog (Full Detune)", true, curModel == 2);
+    menu.addItem(12, "Classic", true, curModel == 0);
+    menu.addSeparator();
+
+    juce::PopupMenu bodySub;
+    static constexpr int kPcts[5] = { 0, 25, 50, 75, 100 };
+    for (int i = 0; i < 5; ++i) {
+        bodySub.addItem(20 + i, juce::String(kPcts[i]) + "%", true, std::abs(curBodyPct - kPcts[i]) <= 12);
+    }
+    menu.addSubMenu("Unison Body", bodySub);
+
+    juce::PopupMenu vintSub;
+    for (int i = 0; i < 5; ++i) {
+        vintSub.addItem(30 + i, juce::String(kPcts[i]) + "%", true, std::abs(curVintPct - kPcts[i]) <= 12);
+    }
+    menu.addSubMenu("Unison Vintage", vintSub);
+    menu.addSeparator();
+    menu.addItem(40, "Lock / MIDI CC...");
+
+    juce::Component::SafePointer<Atc1Panel> safe(this);
+    menu.showMenuAsync(
+        juce::PopupMenu::Options()
+            .withTargetScreenArea(logicalToScreenRect(analogBtnRect_))
+            .withDeletionCheck(*this),
+        [safe](int res) {
+            if (safe == nullptr || res <= 0) return;
+            if (res == 10) { safe->applyDiscreteEditorParam(atc1::ParamId::UnisonAnalog, 1); return; }
+            if (res == 11) { safe->applyDiscreteEditorParam(atc1::ParamId::UnisonAnalog, 2); return; }
+            if (res == 12) { safe->applyDiscreteEditorParam(atc1::ParamId::UnisonAnalog, 0); return; }
+            if (res >= 20 && res < 25) {
+                static constexpr float kVals[5] = { 0.0f, 0.25f, 0.50f, 0.75f, 1.0f };
+                safe->processor_.uiSetUnisonBody(kVals[res - 20]);
+                safe->refreshSnapshot();
+                return;
+            }
+            if (res >= 30 && res < 35) {
+                static constexpr float kVals[5] = { 0.0f, 0.25f, 0.50f, 0.75f, 1.0f };
+                safe->processor_.uiSetUnisonVintage(kVals[res - 30]);
+                safe->refreshSnapshot();
+                return;
+            }
+            if (res == 40) {
+                safe->openUnifiedMenu(atc1::spec(atc1::ParamId::UnisonAnalog).apvtsId, safe->analogBtnRect_);
+            }
+        });
 }
 
 void Atc1Panel::openEditorMenuSlot(int slotIndex) {
@@ -1499,15 +1677,29 @@ void Atc1Panel::mouseMove(const juce::MouseEvent& e) {
         }
     }
 
+    int nextUni = -1;
+    if (unisonBtnRect_.contains(pt)) nextUni = 0;
+    else if (polyBtnRect_.contains(pt)) nextUni = 1;
+    else if (analogBtnRect_.contains(pt)) nextUni = 2;
+    else {
+        for (int k = 0; k < 3; ++k) {
+            if (unisonKnobRects_[static_cast<size_t>(k)].contains(pt)) {
+                nextUni = 3 + k;
+                break;
+            }
+        }
+    }
+
     const int nextSlot = expanded_ ? editorDeck_.hitTestSlot(pt) : -1;
     const int nextAct = expanded_ ? editorDeck_.hitTestAction(pt) : 0;
     const bool nextBp = expanded_ && editorDeck_.bankPatchPillBounds().contains(pt);
 
-    if (nextPad != hoveredPad_ || nextCart != hoveredCart_
+    if (nextPad != hoveredPad_ || nextCart != hoveredCart_ || nextUni != hoveredUnisonCtrl_
         || nextSlot != hoveredEditorSlot_ || nextAct != hoveredEditorAction_
         || nextBp != hoveredBankPatch_) {
         hoveredPad_ = nextPad;
         hoveredCart_ = nextCart;
+        hoveredUnisonCtrl_ = nextUni;
         hoveredEditorSlot_ = nextSlot;
         hoveredEditorAction_ = nextAct;
         hoveredBankPatch_ = nextBp;
@@ -1516,10 +1708,11 @@ void Atc1Panel::mouseMove(const juce::MouseEvent& e) {
 }
 
 void Atc1Panel::mouseExit(const juce::MouseEvent&) {
-    if (hoveredPad_ != -1 || hoveredCart_ != -1 || hoveredEditorSlot_ != -1
-        || hoveredEditorAction_ != 0 || hoveredBankPatch_) {
+    if (hoveredPad_ != -1 || hoveredCart_ != -1 || hoveredUnisonCtrl_ != -1
+        || hoveredEditorSlot_ != -1 || hoveredEditorAction_ != 0 || hoveredBankPatch_) {
         hoveredPad_ = -1;
         hoveredCart_ = -1;
+        hoveredUnisonCtrl_ = -1;
         hoveredEditorSlot_ = -1;
         hoveredEditorAction_ = 0;
         hoveredBankPatch_ = false;
@@ -1714,7 +1907,7 @@ void Atc1Panel::mouseDown(const juce::MouseEvent& e) {
             openUnifiedMenu(atc1::spec(atc1::ParamId::SemFilterMode).apvtsId, semModBarRect_);
             return;
         }
-        const auto segArea = semModBarRect_.withTrimmedLeft(56.0f).reduced(2.0f, 3.0f);
+        const auto segArea = semModBarRect_.withTrimmedLeft(48.0f).reduced(2.0f, 3.0f);
         if (segArea.contains(pt)) {
             const int seg = std::clamp(
                 static_cast<int>(((pt.x - segArea.getX()) / std::max(1.0f, segArea.getWidth())) * 4.0f), 0, 3);
@@ -1730,14 +1923,65 @@ void Atc1Panel::mouseDown(const juce::MouseEvent& e) {
         }
         dragMode_ = DragMode::Accent303Bar;
         dragStartX_ = pt.x;
-        const float trackX = accent303BarRect_.getX() + 90.0f;
-        const float norm = std::clamp((pt.x - trackX) / 122.0f, 0.0f, 1.0f);
+        const float trackX = accent303BarRect_.getX() + kAccTrackOff;
+        const float norm = std::clamp((pt.x - trackX) / kAccTrackW, 0.0f, 1.0f);
         const auto& sp = atc1::spec(atc1::ParamId::Accent303);
         const int target = atc1::clampParam(sp, static_cast<int>(std::lround(sp.minVal + norm * (sp.maxVal - sp.minVal))));
         beginActiveParamGesture(sp.apvtsId);
         setActiveParamNorm(norm);
         processor_.uiTransmitParamCc(atc1::ParamId::Accent303, target);
         refreshSnapshot();
+        return;
+    }
+
+    // Deck 2: Front-Panel UNISON & POLY Hardware Controls.
+    if (unisonBtnRect_.contains(pt)) {
+        if (menuTrig) {
+            openUnifiedMenu(atc1::spec(atc1::ParamId::UnisonOn).apvtsId, unisonBtnRect_);
+            return;
+        }
+        applyDiscreteEditorParam(atc1::ParamId::UnisonOn,
+                                 snap_.paramValue(atc1::ParamId::UnisonOn) == 0 ? 1 : 0);
+        return;
+    }
+    if (polyBtnRect_.contains(pt)) {
+        if (menuTrig) {
+            openUnifiedMenu(atc1::spec(atc1::ParamId::UnisonPoly).apvtsId, polyBtnRect_);
+            return;
+        }
+        applyDiscreteEditorParam(atc1::ParamId::UnisonPoly,
+                                 snap_.paramValue(atc1::ParamId::UnisonPoly) == 0 ? 1 : 0);
+        return;
+    }
+    if (analogBtnRect_.contains(pt)) {
+        if (menuTrig) {
+            openUnisonModelMenu();
+            return;
+        }
+        // Cycle Analog 60% (1) -> Analog Full (2) -> Classic (0) -> Analog 60% (1).
+        const int cur = snap_.paramValue(atc1::ParamId::UnisonAnalog);
+        applyDiscreteEditorParam(atc1::ParamId::UnisonAnalog, (cur + 1) % 3);
+        return;
+    }
+    for (int k = 0; k < 3; ++k) {
+        const auto& r = unisonKnobRects_[static_cast<size_t>(k)];
+        if (!r.contains(pt)) continue;
+        const auto pid = kUnisonKnobParams[k];
+        const auto& sp = atc1::spec(pid);
+        if (menuTrig) {
+            openUnifiedMenu(sp.apvtsId, r);
+            return;
+        }
+        dragMode_ = DragMode::UnisonKnob;
+        dragUnisonKnob_ = k;
+        dragStartY_ = pt.y;
+        dragStartVal_ = static_cast<float>(snap_.paramValue(pid));
+        const bool hadCcOverride = processor_.midiCc().hasOverride(sp.apvtsId);
+        beginActiveParamGesture(sp.apvtsId);
+        if (hadCcOverride) {
+            setActiveParamNorm(atc1::paramToNorm(sp, static_cast<int>(dragStartVal_)));
+        }
+        repaint();
         return;
     }
 
@@ -1909,9 +2153,24 @@ void Atc1Panel::mouseDrag(const juce::MouseEvent& e) {
         return;
     }
 
+    if (dragMode_ == DragMode::UnisonKnob) {
+        if (dragUnisonKnob_ < 0 || dragUnisonKnob_ >= 3) return;
+        const auto pid = kUnisonKnobParams[dragUnisonKnob_];
+        const auto& sp = atc1::spec(pid);
+        const float span = static_cast<float>(std::max(1, sp.maxVal - sp.minVal));
+        const float pxPerFull = fine ? 520.0f : 155.0f;
+        const float deltaVal = ((dragStartY_ - pt.y) / pxPerFull) * span;
+        const int target = atc1::clampParam(sp, juce::roundToInt(dragStartVal_ + deltaVal));
+        const int prev = snap_.paramValue(pid);
+        setActiveParamNorm(atc1::paramToNorm(sp, target));
+        if (target != prev) processor_.uiTransmitParamCc(pid, target);
+        refreshSnapshot();
+        return;
+    }
+
     if (dragMode_ == DragMode::Accent303Bar) {
-        const float trackX = accent303BarRect_.getX() + 90.0f;
-        const float norm = std::clamp((pt.x - trackX) / 122.0f, 0.0f, 1.0f);
+        const float trackX = accent303BarRect_.getX() + kAccTrackOff;
+        const float norm = std::clamp((pt.x - trackX) / kAccTrackW, 0.0f, 1.0f);
         const auto& sp = atc1::spec(atc1::ParamId::Accent303);
         const int prev = snap_.paramValue(atc1::ParamId::Accent303);
         const int target = atc1::clampParam(sp, static_cast<int>(std::lround(sp.minVal + norm * (sp.maxVal - sp.minVal))));
@@ -2002,6 +2261,7 @@ void Atc1Panel::mouseUp(const juce::MouseEvent& e) {
     endActiveParamGesture();
     dragMode_ = DragMode::None;
     dragEditorSlot_ = -1;
+    dragUnisonKnob_ = -1;
     repaint();
 }
 
@@ -2013,6 +2273,7 @@ void Atc1Panel::mouseDoubleClick(const juce::MouseEvent& e) {
     endActiveParamGesture();
     dragMode_ = DragMode::None;
     dragEditorSlot_ = -1;
+    dragUnisonKnob_ = -1;
 
     if (pitchWheelRect_.contains(pt)) {
         wheelVisualPitch_ = 0.0f;
@@ -2042,6 +2303,14 @@ void Atc1Panel::mouseDoubleClick(const juce::MouseEvent& e) {
     if (accent303BarRect_.contains(pt)) {
         applyDiscreteEditorParam(atc1::ParamId::Accent303, 0);
         return;
+    }
+
+    for (int k = 0; k < 3; ++k) {
+        if (unisonKnobRects_[static_cast<size_t>(k)].contains(pt)) {
+            const auto pid = kUnisonKnobParams[k];
+            applyDiscreteEditorParam(pid, atc1::spec(pid).defaultVal);
+            return;
+        }
     }
 
     if (!expanded_) return;
@@ -2120,6 +2389,18 @@ void Atc1Panel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheel
         const int step = fine ? 1 : 4;
         applyDiscreteEditorParam(atc1::ParamId::Accent303, snap_.paramValue(atc1::ParamId::Accent303) + dir * step);
         return;
+    }
+
+    // Front-panel UNISON knobs wheel.
+    for (int k = 0; k < 3; ++k) {
+        if (unisonKnobRects_[static_cast<size_t>(k)].contains(pt)) {
+            const auto pid = kUnisonKnobParams[k];
+            const auto& sp = atc1::spec(pid);
+            const int span = sp.maxVal - sp.minVal;
+            const int step = (!fine && span > 32) ? std::max(1, span / 32) : 1;
+            applyDiscreteEditorParam(pid, snap_.paramValue(pid) + dir * step);
+            return;
+        }
     }
 
     // Full Editor slot wheel (boundary no-op handled by applyDiscreteEditorParam).
@@ -2208,6 +2489,7 @@ void Atc1Panel::focusLost(FocusChangeType) {
     endActiveParamGesture();
     dragMode_ = DragMode::None;
     dragEditorSlot_ = -1;
+    dragUnisonKnob_ = -1;
     repaint();
 }
 

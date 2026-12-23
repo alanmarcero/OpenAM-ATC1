@@ -54,6 +54,12 @@ public:
     juce::Rectangle<float> masterGainBounds() const { return masterGainRect_; }
     juce::Rectangle<float> semModBarBounds() const { return semModBarRect_; }
     juce::Rectangle<float> accent303BarBounds() const { return accent303BarRect_; }
+    juce::Rectangle<float> unisonBtnBounds() const { return unisonBtnRect_; }
+    juce::Rectangle<float> polyBtnBounds() const { return polyBtnRect_; }
+    juce::Rectangle<float> analogBtnBounds() const { return analogBtnRect_; }
+    juce::Rectangle<float> unisonKnobBounds(int idx) const {
+        return unisonKnobRects_[static_cast<size_t>(std::clamp(idx, 0, 2))];
+    }
     juce::Point<float> logicalToComponent(juce::Point<float> logicalPt) const;
 
     void paint(juce::Graphics& g) override;
@@ -73,6 +79,7 @@ private:
     enum class DragMode : uint8_t {
         None = 0,
         EditorKnob,
+        UnisonKnob,
         Encoder,
         MasterGain,
         Accent303Bar,
@@ -118,6 +125,7 @@ private:
     void applyMasterGainDiscrete(float newGain);
 
     void openUnifiedMenu(const juce::String& apvtsId, juce::Rectangle<float> logicalAnchor);
+    void openUnisonModelMenu();
     void openEditorMenuSlot(int slotIndex);
     void openBankMenu();
     void openPatchMenu(juce::Rectangle<float> logicalAnchor);
@@ -170,6 +178,11 @@ private:
     juce::Rectangle<float> semModBarRect_;
     juce::Rectangle<float> accent303BarRect_;
     juce::Rectangle<float> scopeRect_;
+    juce::Rectangle<float> unisonFrameRect_;
+    juce::Rectangle<float> unisonBtnRect_;
+    juce::Rectangle<float> polyBtnRect_;
+    juce::Rectangle<float> analogBtnRect_;
+    std::array<juce::Rectangle<float>, 3> unisonKnobRects_{};
 
     juce::Rectangle<float> wheelBayRect_;
     juce::Rectangle<float> pitchWheelRect_;
@@ -187,6 +200,8 @@ private:
     int hoveredPad_ = -1;
     int pressedPad_ = -1;
     int hoveredCart_ = -1;
+    int hoveredUnisonCtrl_ = -1; // 0=Unison, 1=Poly, 2=Analog, 3..5=Knobs
+    int dragUnisonKnob_ = -1;
     float dragStartY_ = 0.0f;
     float dragStartX_ = 0.0f;
     float dragStartVal_ = 0.0f;

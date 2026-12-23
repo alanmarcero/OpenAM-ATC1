@@ -11,7 +11,7 @@
 
 namespace atc1 {
 
-// Factory patch names from the 1996 Studio Electronics ATC-1 Manual (p. 24-26;
+// Factory patch names from the 1996 ATC-1 Manual (p. 24-26;
 // bracketed #98-107 Pulsar Series numbered 1-10, minor print typos/spacing normalized).
 inline std::string factoryPatchName(int bankIdx, int slotIdx) {
     static constexpr const char* kBank1Mini[128] = {

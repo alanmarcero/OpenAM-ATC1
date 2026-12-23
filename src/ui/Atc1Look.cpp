@@ -202,7 +202,7 @@ juce::Font fontMono(float px) {
 }
 
 const char* brandLeftText() {
-    return kTrademarkFree ? "OPENAM INSTRUMENTS" : "STUDIO ELECTRONICS";
+    return "OPENAM INSTRUMENTS";
 }
 
 const char* brandRightText() {
@@ -210,11 +210,11 @@ const char* brandRightText() {
 }
 
 const char* brandSubtitleText() {
-    return kTrademarkFree ? "QUAD-FILTER MONOSYNTH" : "TONE CHAMELEON";
+    return kTrademarkFree ? "QUAD-FILTER SYNTH" : "TONE CHAMELEON";
 }
 
 const char* selectorMedallionTop() {
-    return kTrademarkFree ? "OPENAM-ATC1" : "STUDIO ELECTRONICS";
+    return "OPENAM-ATC1";
 }
 
 const char* selectorMedallionBottom() {
@@ -464,12 +464,7 @@ void drawSeEncoder(juce::Graphics& g, float cx, float cy, float skirtR, float ca
     g.setGradientFill(dimpleGrad);
     g.fillEllipse(dx - dimpleR, dy - dimpleR, dimpleR * 2.0f, dimpleR * 2.0f);
 
-    if (showCapMark && !kTrademarkFree) {
-        g.setColour(juce::Colour(0x68e4e8f0));
-        g.setFont(fontHeader(capR * 0.72f));
-        g.drawText("Se", juce::Rectangle<float>(x - capR, y - capR, capR * 2.0f, capR * 2.0f),
-                   juce::Justification::centred, false);
-    }
+    (void)showCapMark;
 }
 
 void drawEditorKnob(juce::Graphics& g, float cx, float cy, float radius,
@@ -627,7 +622,7 @@ void drawWaveformIcon(juce::Graphics& g, juce::Rectangle<float> bounds, int wave
         p.lineTo(x1, y1);
     }
     if (waveType == 1) {
-        // Falling sawtooth |\ (matches Studio Electronics _soc demos & engine polarity)
+        // Falling sawtooth |\ (matches hardware _soc demos & engine polarity)
         p.startNewSubPath(x0, y1);
         p.lineTo(x0, y0);
         p.lineTo(x1, y1);

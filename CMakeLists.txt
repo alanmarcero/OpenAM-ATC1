@@ -1,4 +1,4 @@
-# OpenAM-ATC1: Studio Electronics ATC-1 Clone with All 4 Switchable Filter Cartridges
+# OpenAM-ATC1: Quad-Filter ATC-1 Synthesizer Plugin
 cmake_minimum_required(VERSION 3.22)
 
 if(APPLE)

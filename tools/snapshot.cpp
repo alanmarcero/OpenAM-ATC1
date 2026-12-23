@@ -193,7 +193,7 @@ juce::Image renderPanelImage(OpenAMAtc1Editor& ed, int widthPx, int heightPx, fl
 
     const int imgW = juce::roundToInt(static_cast<float>(widthPx) * physScale);
     const int imgH = juce::roundToInt(static_cast<float>(heightPx) * physScale);
-    juce::Image img(juce::Image::ARGB, imgW, imgH, true);
+    juce::Image img(juce::Image::ARGB, imgW, imgH, true, juce::SoftwareImageType());
     juce::Graphics g(img);
     g.addTransform(juce::AffineTransform::scale(physScale));
     ed.panel().paintEntireComponent(g, false);
@@ -247,7 +247,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
     // -------------------------------------------------------------------------
     // 1. Geometry, Uniqueness, Zero-Overlap & Worst-Case Text-Fit
     // -------------------------------------------------------------------------
-    check(slots.size() == atc1::kParamCount, "All 71 ParamIds appear in Atc1EditorDeck");
+    check(slots.size() == atc1::kParamCount, "All 77 ParamIds appear in Atc1EditorDeck");
 
     std::set<int> seenIds;
     for (size_t i = 0; i < slots.size(); ++i) {
@@ -263,7 +263,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
             if (cards[i].bounds.intersects(cards[j].bounds)) ++cardOverlaps;
         }
     }
-    check(cardOverlaps == 0, "Zero pairwise overlap across all 10 editor cards");
+    check(cardOverlaps == 0, "Zero pairwise overlap across all 11 editor cards");
 
     int slotOverlaps = 0;
     for (size_t i = 0; i < slots.size(); ++i) {
@@ -271,7 +271,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
             if (slots[i].bounds.reduced(0.5f).intersects(slots[j].bounds.reduced(0.5f))) ++slotOverlaps;
         }
     }
-    check(slotOverlaps == 0, "Zero pairwise overlap across all 71 editor control slots");
+    check(slotOverlaps == 0, "Zero pairwise overlap across all 77 editor control slots");
 
     // Verify GLOBAL & SYSEX Bank/Patch readout + INIT / RAND / SYX DUMP action buttons have zero overlap & pass text-fit.
     {
@@ -294,7 +294,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                 if (actions[i].bounds.reduced(0.5f).intersects(actions[j].bounds.reduced(0.5f))) ++utilOverlaps;
             }
         }
-        check(utilOverlaps == 0, "Zero overlap between Bank/Patch readout, 3 GLOBAL action buttons, and 71 slots");
+        check(utilOverlaps == 0, "Zero overlap between Bank/Patch readout, 3 GLOBAL action buttons, and 77 slots");
 
         int utilTextOverflows = 0;
         for (const auto& a : actions) {
@@ -347,7 +347,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
             }
         }
     }
-    check(textOverflows == 0, "Worst-case GlyphArrangement::getStringWidth passes for all 71 controls + 2U LED");
+    check(textOverflows == 0, "Worst-case GlyphArrangement::getStringWidth passes for all 77 controls + 2U LED");
 
     // Verify EVERY character produced by formatLed3 and padSelectBannerLed3 has a visible 7-segment glyph!
     int missing7Seg = 0;
@@ -447,9 +447,12 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                  "1:1 gesture on menu wheel " + juce::String(sp.apvtsId));
         if (after != before) ++movedSlots;
     }
-    check(movedSlots == static_cast<int>(atc1::kParamCount), "Every single one of the 71 editor slots moved via MouseEvent");
-    // Restore MidiChannel to 1 after the 71-slot sweep stepped it (1 -> 2), so Ch 1 tests below are received.
+    check(movedSlots == static_cast<int>(atc1::kParamCount), "Every single one of the 77 editor slots moved via MouseEvent");
+    // Restore MidiChannel to 1 and Unison/Poly to 0 after the 77-slot sweep so Ch 1 mono tests below start clean.
     proc.uiSetParam(atc1::ParamId::MidiChannel, 1);
+    proc.uiSetParam(atc1::ParamId::UnisonOn, 0);
+    proc.uiSetParam(atc1::ParamId::UnisonPoly, 0);
+    proc.uiSetParam(atc1::ParamId::UnisonAnalog, 1);
     pumpAudio(proc, 1, 256);
 
     // Double-click reset + post-double-click drag jitter must NOT snap back.
@@ -516,6 +519,73 @@ void runAllUiInvariants(const juce::File& tempStorage) {
             check(proc.getUiSnapshot().paramValue(atc1::ParamId::CartridgeType) == cart,
                   "1U cartridge slot click switches active cartridge");
             check(rec.beginCount == 1 && rec.endCount == 1, "1U cartridge click emits 1:1 gesture");
+        }
+
+        // Deck 2 Front-Panel UNISON Hardware Section: [UNISON], [POLY], [ANALOG] cycle, and VOICES/DETUNE/SPREAD knobs.
+        {
+            proc.uiSetParam(atc1::ParamId::UnisonOn, 0);
+            proc.uiSetParam(atc1::ParamId::UnisonPoly, 0);
+            proc.uiSetParam(atc1::ParamId::UnisonAnalog, 1);
+            proc.uiSetParam(atc1::ParamId::UnisonVoices, 4);
+            proc.uiSetParam(atc1::ParamId::UnisonDetune, 18);
+            proc.uiSetParam(atc1::ParamId::UnisonSpread, 100);
+            panel.refreshSnapshot();
+
+            rec.reset();
+            const auto uPt = panel.logicalToComponent(panel.unisonBtnBounds().getCentre());
+            panel.mouseDown(makeMouseEvent(panel, uPt, juce::ModifierKeys::leftButtonModifier));
+            panel.mouseUp(makeMouseEvent(panel, uPt, juce::ModifierKeys(), 1, uPt));
+            check(proc.getUiSnapshot().paramValue(atc1::ParamId::UnisonOn) == 1
+                  && rec.beginCount == 1 && rec.endCount == 1,
+                  "Front-panel [UNISON] button toggles UnisonOn with 1:1 gesture");
+
+            rec.reset();
+            const auto pPt = panel.logicalToComponent(panel.polyBtnBounds().getCentre());
+            panel.mouseDown(makeMouseEvent(panel, pPt, juce::ModifierKeys::leftButtonModifier));
+            panel.mouseUp(makeMouseEvent(panel, pPt, juce::ModifierKeys(), 1, pPt));
+            check(proc.getUiSnapshot().paramValue(atc1::ParamId::UnisonPoly) == 1
+                  && rec.beginCount == 1 && rec.endCount == 1,
+                  "Front-panel [POLY] button toggles UnisonPoly with 1:1 gesture");
+
+            // [ANALOG] left-click cycles Analog 60% (1) -> Analog Full (2) -> Classic (0) -> Analog 60% (1).
+            const auto aPt = panel.logicalToComponent(panel.analogBtnBounds().getCentre());
+            const int kExpectedCycle[3] = { 2, 0, 1 };
+            for (int step = 0; step < 3; ++step) {
+                rec.reset();
+                panel.mouseDown(makeMouseEvent(panel, aPt, juce::ModifierKeys::leftButtonModifier));
+                panel.mouseUp(makeMouseEvent(panel, aPt, juce::ModifierKeys(), 1, aPt));
+                check(proc.getUiSnapshot().paramValue(atc1::ParamId::UnisonAnalog) == kExpectedCycle[step]
+                      && rec.beginCount == 1 && rec.endCount == 1,
+                      "Front-panel [ANALOG] button cycles Analog 60% -> Analog Full -> Classic -> Analog 60%");
+            }
+
+            // Right-click on [ANALOG] opens Model/Body/Vintage popup menu without mutating UnisonAnalog.
+            panel.mouseDown(makeMouseEvent(panel, aPt, juce::ModifierKeys::rightButtonModifier));
+            juce::PopupMenu::dismissAllActiveMenus();
+            check(proc.getUiSnapshot().paramValue(atc1::ParamId::UnisonAnalog) == 1,
+                  "Right-click on front-panel [ANALOG] opens menu without changing model");
+
+            // Drag all 3 front-panel UNISON knobs (VOICES, DETUNE, SPREAD) and verify 1:1 gesture.
+            const atc1::ParamId kUniKnobs[3] = {
+                atc1::ParamId::UnisonVoices, atc1::ParamId::UnisonDetune, atc1::ParamId::UnisonSpread
+            };
+            for (int k = 0; k < 3; ++k) {
+                const int before = proc.getUiSnapshot().paramValue(kUniKnobs[k]);
+                const auto& sp = atc1::spec(kUniKnobs[k]);
+                const float dy = (before > (sp.minVal + sp.maxVal) / 2) ? 65.0f : -65.0f;
+                const auto kp = panel.logicalToComponent(panel.unisonKnobBounds(k).getCentre());
+                rec.reset();
+                panel.mouseDown(makeMouseEvent(panel, kp, juce::ModifierKeys::leftButtonModifier));
+                panel.mouseDrag(makeMouseEvent(panel, { kp.x, kp.y + dy }, juce::ModifierKeys::leftButtonModifier, 1, kp));
+                panel.mouseUp(makeMouseEvent(panel, { kp.x, kp.y + dy }, juce::ModifierKeys(), 1, kp));
+                check(proc.getUiSnapshot().paramValue(kUniKnobs[k]) != before
+                      && rec.beginCount == 1 && rec.endCount == 1 && rec.writesOutsideGesture == 0,
+                      "Front-panel UNISON knob drag moves value with 1:1 gesture");
+            }
+
+            proc.uiSetParam(atc1::ParamId::UnisonOn, 0);
+            proc.uiSetParam(atc1::ParamId::UnisonPoly, 0);
+            panel.refreshSnapshot();
         }
     }
 
@@ -777,7 +847,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
             liveSyx.set(atc1::ParamId::VcfResonance, 83);
             const auto syxVec = atc1::encodeSingleSysex(liveSyx);
             check(syxVec[5] == 0x00u && syxVec[8] == 0x01u,
-                  "Live SysEx uses verified official Studio Electronics 00 00 00 01 single-patch header");
+                  "Live SysEx uses verified official 00 00 00 01 single-patch header");
             juce::MidiBuffer syxIn;
             syxIn.addEvent(juce::MidiMessage::createSysExMessage(syxVec.data() + 1, static_cast<int>(syxVec.size() - 2)), 0);
             pumpAudio(headless, 2, 256, &syxIn);
@@ -1228,11 +1298,11 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                 check(freshSnap.selectedPad == atc1::PadExitBank,
                       "Processor starts in Patch Play Mode (PadExitBank)");
                 check(freshSnap.activeBank == 0 && freshSnap.activeSlot == 0
-                      && freshSnap.patchName == "BA AlwaysMoog"
+                      && freshSnap.patchName == "BA AlwaysMini"
                       && freshSnap.bankName == "Bank 1: Alan M Bank A (001-128)"
                       && fresh.getCurrentProgram() == 0
-                      && fresh.getProgramName(0) == "BA AlwaysMoog",
-                      "Fresh startup loads Alan M Bank A slot 0 (BA AlwaysMoog)");
+                      && fresh.getProgramName(0) == "BA AlwaysMini",
+                      "Fresh startup loads Alan M Bank A slot 0 (BA AlwaysMini)");
                 check(atc1ui::Atc1EditorDeck::bankPatchReadoutText(OpenAMAtc1Processor::kAlanBankIndex, 0) == "B1:001 ALAN"
                       && atc1ui::Atc1EditorDeck::bankPatchReadoutText(OpenAMAtc1Processor::kFirstFactoryBankIndex, 0)
                              == ("B2:129 " + juce::String(atc1::cartridgeShortLabel(0)))
@@ -1245,7 +1315,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                       "uiStepProgram(1) steps forward inside Alan M Bank A");
                 fresh.uiStepProgram(-1);
                 check(fresh.getUiSnapshot().activeBank == 0 && fresh.getUiSnapshot().activeSlot == 0
-                      && fresh.getUiSnapshot().patchName == "BA AlwaysMoog",
+                      && fresh.getUiSnapshot().patchName == "BA AlwaysMini",
                       "uiStepProgram(-1) steps back to Alan M Bank A slot 0");
                 check(fresh.getLatencySamples() > 0 && std::abs(fresh.getTailLengthSeconds() - 15.0) < 1e-6,
                       "Reports positive oversampler latency and 15.0 s tail length");
@@ -1332,7 +1402,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                     fresh.reloadUserBank();
                     check(fresh.getNumPrograms() == 640
                           && fresh.getBankPatchCount(OpenAMAtc1Processor::kAlanBankIndex) == 128
-                          && fresh.getPatchName(OpenAMAtc1Processor::kAlanBankIndex, 0) == "BA AlwaysMoog"
+                          && fresh.getPatchName(OpenAMAtc1Processor::kAlanBankIndex, 0) == "BA AlwaysMini"
                           && fresh.getPatchName(OpenAMAtc1Processor::kAlanBankIndex, 127) == "LD JP08 48 Uni"
                           && fresh.getPatchName(OpenAMAtc1Processor::kFirstFactoryBankIndex, 6) == "Black Bubble",
                           "Alan M Bank A exposes 128 named patches, factory MINI starts at index 1, and reloadUserBank preserves it");
@@ -1912,7 +1982,7 @@ void renderScreenshots(const juce::File& outDir, const juce::File& tempStorage) 
     ed->panel().setExpanded(false, false);
     savePng(renderPanelImage(*ed, 1440, 684, 1.0f), outDir.getChildFile("compact.png"));
 
-    // 4. Lit performance state (expanded, SEM active in BP mode, Mod Wheel 0.72, active notes C3+E3+G3, live DSP scope & meter).
+    // 4. Lit performance state (expanded, SEM active in BP mode, Analog Unison + Poly active, Mod Wheel 0.72, held C3+E3+G3 chord, live DSP scope & meter).
     ed->panel().setExpanded(true, false);
     proc.uiSelectProgram(1, 0); // Bank 2 SEM
     proc.uiSetParam(atc1::ParamId::CartridgeType, 1);
@@ -1920,6 +1990,9 @@ void renderScreenshots(const juce::File& outDir, const juce::File& tempStorage) 
     proc.uiSetParam(atc1::ParamId::VcfCutoff, 72);    // Audible singing midrange BP peak for visible scope & meter
     proc.uiSetParam(atc1::ParamId::Env2Attack, 0);
     proc.uiSetParam(atc1::ParamId::Env2Sustain, 127);
+    proc.uiSetParam(atc1::ParamId::UnisonOn, 1);
+    proc.uiSetParam(atc1::ParamId::UnisonPoly, 1);
+    proc.uiSetParam(atc1::ParamId::UnisonVoices, 4);
     proc.uiSetModWheel(0.72f);
     proc.uiNoteOn(48, 110);
     proc.uiNoteOn(52, 105);
