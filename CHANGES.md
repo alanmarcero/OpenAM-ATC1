@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## [0.1.2] - 2026-12-23
 
-Multi-voice Analog Unison, 16-voice Polyphony, front-panel `UNISON` hardware section, and brand-free pass:
+Multi-voice Analog Unison, 16-voice Polyphony, front-panel `UNISON` hardware section, smooth `ExpAdsr` release tails through `-96 dB`, and brand-free pass:
 
 - **16-Voice Mono/Poly Analog Unison (`dsp/AnalogUnison.h`, `dsp/Atc1Engine.{h,cpp}`):** Upgraded `Atc1Engine` to support up to 16 voice cards (`2..16` unison voices in Mono or Poly mode, plus 16-voice polyphony) while preserving bit-accurate 1-voice mono behavior when `UNISON` and `POLY` are off. Defaults to `Analog (60% Detune)` (`model = 1`) with free-running VCOs advancing across sleep time, attack phase screening (`chooseSlotsPhasors`), fundamental/sub-fundamental center lock (`Focus` + `Body::processSplit`), per-card wander and component tolerances, equal-power 2-voice `±0.7071` pan (`mean(pan^2) = 0.500`), and `SumStage`.
 - **Front-Panel `UNISON` Section & 77-Parameter Editor (`src/ui/Atc1Panel.{h,cpp}`, `src/ui/Atc1EditorDeck.cpp`):** Added dedicated front-panel `[UNISON]`, `[POLY]`, `[ANALOG]` (left-click cycles `Analog 60% -> Analog Full -> Classic`, right-click opens `Model / Body / Vintage` popup menu), `VOICES`, `DETUNE`, and `SPREAD` controls on Deck 2 plus a `UNISON & POLY` card in Deck 4 (`77` total APVTS parameters, preserving all 35 native CCs and lossless 64-byte SysEx round-trip).
