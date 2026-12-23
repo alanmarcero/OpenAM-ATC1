@@ -344,6 +344,7 @@ void Atc1Engine::triggerStackCards(const int* cardIndices, int count, int midiNo
             v.filters.reset();
             v.body = {};
             v.accentWow = 0.0;
+            v.env1Val = v.env2Val = v.env3Val = 0.0;
         }
         v.groupOrder = groupOrder;
         v.note = midiNote;

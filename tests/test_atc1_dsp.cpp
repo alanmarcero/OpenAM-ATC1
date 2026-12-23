@@ -1769,6 +1769,75 @@ int main(int argc, char** argv) {
             check(fin16 && peak16 > 0.05f && peak16 <= 1.0f && tailRms < 1e-4,
                   "16-voice Poly Unison + 5th-note steal stays finite, <= 0 dBFS, and releases to silence");
         }
+
+        // 9d. Smooth VCA release tail across 10 ms windows in both Mono and Poly/Unison modes.
+        {
+            constexpr double sr = 48000.0;
+            constexpr int kWin = 480;
+            auto checkSmoothRelease = [](bool polyUnison) {
+                Atc1Engine eng;
+                eng.prepare(sr);
+                Patch pr = makeInitPatch(0);
+                pr.set(ParamId::Osc1Saw, 1);
+                pr.set(ParamId::Osc1Tri, 0);
+                pr.set(ParamId::Mix1, 110);
+                pr.set(ParamId::Mix2, 0);
+                pr.set(ParamId::VcfCutoff, 127);
+                pr.set(ParamId::VcfResonance, 0);
+                pr.set(ParamId::Env1Amount, 0);
+                pr.set(ParamId::Env2Attack, 0);
+                pr.set(ParamId::Env2Decay, 0);
+                pr.set(ParamId::Env2Sustain, 127);
+                pr.set(ParamId::Env2Release, 46);
+                pr.set(ParamId::UnisonOn, polyUnison ? 1 : 0);
+                pr.set(ParamId::UnisonPoly, polyUnison ? 1 : 0);
+                pr.set(ParamId::UnisonVoices, 4);
+                eng.loadPatch(pr, true);
+                eng.noteOn(60, 115);
+                std::vector<float> wL(kWin), wR(kWin);
+                int warm = 0;
+                while (warm < 25) {
+                    eng.processBlock(wL.data(), wR.data(), nullptr, kWin, 1.0f);
+                    warm++;
+                }
+                auto nextWinRms = [&]() {
+                    eng.processBlock(wL.data(), wR.data(), nullptr, kWin, 1.0f);
+                    double acc = 0.0;
+                    int idx = 0;
+                    while (idx < kWin) {
+                        const double lVal = double(wL[size_t(idx)]);
+                        const double rVal = double(wR[size_t(idx)]);
+                        acc += 0.5 * (lVal * lVal + rVal * rVal);
+                        idx++;
+                    }
+                    return float(std::sqrt(acc / double(kWin)));
+                };
+                float prevRms = nextWinRms();
+                check(prevRms > 0.05f, "ATC-1 smooth release sustained RMS healthy");
+                eng.noteOff(60);
+                bool cliff = false;
+                bool steepStep = false;
+                bool sawDeepTail = false;
+                int w = 0;
+                while (w < 160) {
+                    const float curRms = nextWinRms();
+                    if (prevRms > 0.012589f && curRms < 3.1623e-5f)
+                        cliff = true;
+                    if (prevRms > 1e-3f && curRms < prevRms * 0.316f)
+                        steepStep = true;
+                    if (curRms > 0.0f && curRms < 5e-4f)
+                        sawDeepTail = true;
+                    prevRms = curRms;
+                    w++;
+                }
+                check(!cliff && !steepStep, "ATC-1 release decays smoothly across 10 ms windows without cliff");
+                check(sawDeepTail, "ATC-1 release reaches smooth deep tail below -66 dB before idle");
+                check(eng.activeVoices() == 0 && prevRms < 1e-6f,
+                      "ATC-1 release reaches 0 active voices and silence");
+            };
+            checkSmoothRelease(false);
+            checkSmoothRelease(true);
+        }
     }
 
     std::printf("test_atc1_dsp: %s (%d failures)\n", gFails == 0 ? "PASSED" : "FAILED", gFails);

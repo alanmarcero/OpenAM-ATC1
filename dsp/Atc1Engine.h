@@ -105,7 +105,7 @@ public:
         if (stage == Stage::Decay) {
             const double alpha = decAlpha_[static_cast<size_t>(std::clamp(dec, 0, 127))];
             value += (susLvl - value) * alpha;
-            if (std::abs(value - susLvl) < 1e-4) {
+            if (std::abs(value - susLvl) < 1.5e-5) {
                 value = susLvl;
                 stage = Stage::Sustain;
             }
@@ -120,7 +120,10 @@ public:
         // Release
         const double alpha = decAlpha_[static_cast<size_t>(std::clamp(rel, 0, 127))];
         value += (0.0 - value) * alpha;
-        if (value < 1e-5) {
+        if (value < 1.5e-5) {
+            value = std::max(0.0, value - 1.5e-5 * alpha);
+        }
+        if (value <= 0.0) {
             value = 0.0;
             stage = Stage::Idle;
         }
@@ -322,6 +325,10 @@ public:
     double lastPitchBend() const noexcept { return pitchBendTarget_; }
     double lastModWheel() const noexcept { return modWheelTarget_; }
     bool isGateActive() const noexcept { return gateOpen_; }
+    int activeVoices() const noexcept {
+        if (isMultiMode() || activeMultiVoices_ > 0) return activeMultiVoices_;
+        return (gateOpen_ || env2_.isActive()) ? 1 : 0;
+    }
     uint64_t heldNotesMaskLo() const noexcept { return heldMaskLo_; }
     uint64_t heldNotesMaskHi() const noexcept { return heldMaskHi_; }
     const std::array<float, kScopeSize>& scopeBuffer() const noexcept { return scope_; }
