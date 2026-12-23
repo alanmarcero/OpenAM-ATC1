@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.3] - 2026-12-23
+
+- Raise MSVC `/STACK:16777216` reserve on `test_atc1_dsp` and `OpenAMATC1Shot` for 16-voice Analog Unison engine stack frames on Windows.
+
 ## [0.1.2] - 2026-12-23
 
 Multi-voice Analog Unison, 16-voice Polyphony, front-panel `UNISON` hardware section, smooth `ExpAdsr` release tails through `-96 dB`, and brand-free pass:

@@ -60,6 +60,9 @@ if(OPENAMATC1_BUILD_TESTS)
 
     add_executable(test_atc1_dsp tests/test_atc1_dsp.cpp)
     target_link_libraries(test_atc1_dsp PRIVATE atc1_core)
+    if(MSVC)
+        target_link_options(test_atc1_dsp PRIVATE /STACK:16777216)
+    endif()
 
     if(NOT MSVC)
         foreach(_t test_atc1_params test_atc1_sysex test_atc1_dsp)
@@ -202,5 +205,8 @@ if(OPENAMATC1_BUILD_PLUGIN)
             juce::juce_audio_utils
             $<$<PLATFORM_ID:Linux>:atomic>
             juce::juce_recommended_config_flags)
+        if(MSVC)
+            target_link_options(OpenAMATC1Shot PRIVATE /STACK:16777216)
+        endif()
     endif()
 endif()
