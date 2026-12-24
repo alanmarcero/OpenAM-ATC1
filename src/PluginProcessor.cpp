@@ -758,6 +758,8 @@ void OpenAMAtc1Processor::processBlockBypassed(juce::AudioBuffer<float>& buffer,
     if (!bypassed_) {
         engine_.resetAllControllers();
         engine_.allNotesOff();
+        heldNotesLo_.store(engine_.heldNotesMaskLo(), std::memory_order_relaxed);
+        heldNotesHi_.store(engine_.heldNotesMaskHi(), std::memory_order_relaxed);
         bypassed_ = true;
     }
     buffer.clear();

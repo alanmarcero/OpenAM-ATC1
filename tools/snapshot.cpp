@@ -1869,6 +1869,23 @@ void runAllUiInvariants(const juce::File& tempStorage) {
             check(!isBitSet(67, proc.heldNotesLo(), proc.heldNotesHi()), "Host MIDI noteOff clears heldNotesHi");
         }
 
+        // Bypass ends the held notes, so their keys go dark.
+        {
+            juce::MidiBuffer onM, offM;
+            onM.addEvent(juce::MidiMessage::noteOn(1, 67, juce::uint8(100)), 0);
+            pumpAudio(proc, 2, 256, &onM);
+            const bool litBeforeBypass = isBitSet(67, proc.heldNotesLo(), proc.heldNotesHi());
+            juce::AudioBuffer<float> bypassBuf(2, 256);
+            juce::MidiBuffer bypassMidi;
+            proc.processBlockBypassed(bypassBuf, bypassMidi);
+            std::printf("    Held-note mask after bypass: lo 0x%llx hi 0x%llx\n",
+                        static_cast<unsigned long long>(proc.heldNotesLo()), static_cast<unsigned long long>(proc.heldNotesHi()));
+            check(litBeforeBypass && proc.heldNotesLo() == 0 && proc.heldNotesHi() == 0,
+                  "Bypass clears the lit key of a held note");
+            offM.addEvent(juce::MidiMessage::noteOff(1, 67), 0);
+            pumpAudio(proc, 2, 256, &offM);
+        }
+
         // Editor destruction mid-press releases keybed note.
         {
             auto tmpEd = std::make_unique<OpenAMAtc1Editor>(proc);
