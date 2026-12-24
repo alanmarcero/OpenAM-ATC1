@@ -1785,7 +1785,10 @@ void Atc1Panel::mouseDown(const juce::MouseEvent& e) {
     if (encoderRect_.contains(pt)) {
         const auto& sp = atc1::spec(snap_.activeEditParam);
         if (menuTrig) {
-            openUnifiedMenu(sp.apvtsId, encoderRect_);
+            // The encoder edits no parameter in Patch Play Mode.
+            if (snap_.selectedPad != atc1::PadExitBank) {
+                openUnifiedMenu(sp.apvtsId, encoderRect_);
+            }
             return;
         }
         dragMode_ = DragMode::Encoder;

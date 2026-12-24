@@ -637,6 +637,23 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         std::printf("    INVERT pad menu x %d, pad x %d\n", menuX, padX);
         check(std::abs(menuX - padX) <= 2, "Pad menu with 2 functions opens at the pad");
 
+        // ATC1-c7: in Patch Play Mode, the encoder steps programs and has no parameter menu.
+        const auto encPt = panel.logicalToComponent(panel.encoderBounds().getCentre());
+        proc.uiPressPad(atc1::PadExitBank);
+        panel.refreshSnapshot();
+        const int windowsBeforeProgram = desktop.getNumComponents();
+        panel.mouseDown(makeMouseEvent(panel, encPt, juce::ModifierKeys::rightButtonModifier));
+        panel.mouseDown(makeMouseEvent(panel, encPt, juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier));
+        const int programSelectMenus = desktop.getNumComponents() - windowsBeforeProgram;
+        juce::PopupMenu::dismissAllActiveMenus();
+        proc.uiPressPad(atc1::PadVcfFreq);
+        panel.refreshSnapshot();
+        const int windowsBeforeParam = desktop.getNumComponents();
+        panel.mouseDown(makeMouseEvent(panel, encPt, juce::ModifierKeys::rightButtonModifier));
+        const int parameterMenus = desktop.getNumComponents() - windowsBeforeParam;
+        juce::PopupMenu::dismissAllActiveMenus();
+        std::printf("    Encoder menus: %d in Patch Play Mode, %d with VCF freq selected\n", programSelectMenus, parameterMenus);
+        check(programSelectMenus == 0 && parameterMenus == 1, "Encoder opens a menu only when it edits a parameter");
 
         // Pre-seeded 35 native CCs check (1996 manual p. 16, including CC 74 X-Mod Amount).
         int seededCount = 0;
