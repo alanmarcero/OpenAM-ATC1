@@ -2042,6 +2042,64 @@ int main(int argc, char** argv) {
                       "With EXT IN GATE on, the Unison cards leave the sum without a step");
             }
         }
+
+        // 9h. EXT IN GATE: the release after Unison off ends without a step.
+        {
+            constexpr int kLen = 48000;
+            std::vector<float> extSine(kLen), dropL(kLen), dropR(kLen);
+            int s = 0;
+            while (s < kLen) {
+                extSine[size_t(s)] = 0.1f * std::sin(float(2.0 * kPi * 1000.0 * double(s) / 48000.0));
+                ++s;
+            }
+            Patch pd = makeInitPatch(0);
+            pd.set(ParamId::Osc1Tri, 1);
+            pd.set(ParamId::Osc1Saw, 0);
+            pd.set(ParamId::Osc1Pul, 0);
+            pd.set(ParamId::Mix1, 110);
+            pd.set(ParamId::Mix2, 0);
+            pd.set(ParamId::VcfCutoff, 127);
+            pd.set(ParamId::VcfResonance, 0);
+            pd.set(ParamId::Env1Amount, 0);
+            pd.set(ParamId::Env2Attack, 0);
+            pd.set(ParamId::Env2Sustain, 127);
+            pd.set(ParamId::Env2Release, 46);
+            pd.set(ParamId::ExtInLevel, 100);
+            pd.set(ParamId::ExtInThru, 1);
+            pd.set(ParamId::UnisonOn, 1);
+            pd.set(ParamId::UnisonVoices, 16);
+            Atc1Engine eng;
+            eng.prepare(48000.0);
+            eng.loadPatch(pd, true);
+            eng.noteOn(48, 110);
+            eng.processBlock(dropL.data(), dropR.data(), extSine.data(), 12000, 1.0f);
+            eng.noteOff(48);
+            eng.processBlock(dropL.data() + 12000, dropR.data() + 12000, extSine.data() + 12000, 2400, 1.0f);
+            eng.setParam(ParamId::UnisonOn, 0);
+            int idleAt = -1;
+            int pos = 14400;
+            while (pos < kLen) {
+                eng.processBlock(dropL.data() + pos, dropR.data() + pos, extSine.data() + pos, 32, 1.0f);
+                if (idleAt < 0 && eng.activeVoices() <= 1) idleAt = pos;
+                pos += 32;
+            }
+            check(idleAt > 14400 + 4800 && idleAt + 480 < kLen, "The released cards go idle inside the EXT IN GATE render");
+            if (idleAt > 14400 + 4800 && idleAt + 480 < kLen) {
+                float steadyStep = 0.0f;
+                float idleStep = 0.0f;
+                int i = idleAt - 4800;
+                while (i < idleAt + 480) {
+                    float& peak = (i < idleAt - 32) ? steadyStep : idleStep;
+                    peak = std::max(peak, std::abs(dropL[size_t(i)] - dropL[size_t(i - 1)]));
+                    ++i;
+                }
+                std::printf("  EXT IN GATE, Unison off during the release, cards go idle at %.3f s: max step %.5f "
+                            "(steady %.5f), 10 ms RMS %.4f -> %.4f\n",
+                            double(idleAt) / 48000.0, idleStep, steadyStep,
+                            rmsOf(dropL, size_t(idleAt - 480), size_t(idleAt)), rmsOf(dropL, size_t(idleAt), size_t(idleAt + 480)));
+                check(idleStep < 2.0f * steadyStep, "With EXT IN GATE on, the release after Unison off ends without a step");
+            }
+        }
     }
 
     std::printf("test_atc1_dsp: %s (%d failures)\n", gFails == 0 ? "PASSED" : "FAILED", gFails);

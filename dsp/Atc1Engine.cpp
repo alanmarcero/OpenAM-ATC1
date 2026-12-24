@@ -1618,7 +1618,8 @@ void Atc1Engine::processMultiVoiceSample(double extSample, double masterGain, fl
             params_[static_cast<size_t>(ParamId::Env3Sustain)],
             params_[static_cast<size_t>(ParamId::Env3Release)]);
 
-        if (v.isActive() || (thruCard && isMultiMode())) ++liveVoices;
+        // Card 0 counts while EXT IN GATE is on. The mono path cannot continue its sound.
+        if (v.isActive() || (ci == 0 && thruActive)) ++liveVoices;
 
         const double e1Vel = velGain(ParamId::Env1VelSens);
         const double e3Vel = velGain(ParamId::Env3VelSens);
