@@ -111,6 +111,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAMAtc1Processor::createP
             auto attrs = juce::AudioParameterIntAttributes().withStringFromValueFunction(
                 [id = s.id](int value, int) {
                     return juce::String(atc1::formatOption(atc1::spec(id), value));
+                }).withValueFromStringFunction(
+                [id = s.id](const juce::String& text) {
+                    const auto& sp = atc1::spec(id);
+                    for (int v = sp.minVal; v <= sp.maxVal; ++v) {
+                        if (text.trim().equalsIgnoreCase(juce::String(atc1::formatOption(sp, v))))
+                            return v;
+                    }
+                    // Other text parses as a raw number.
+                    return text.getIntValue();
                 });
             group->addChild(std::make_unique<juce::AudioParameterInt>(
                 juce::ParameterID{ s.apvtsId, 1 },

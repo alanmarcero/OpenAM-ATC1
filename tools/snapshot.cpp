@@ -250,6 +250,23 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                       [](juce::Component* c) { return dynamic_cast<juce::TooltipWindow*>(c) != nullptr; }),
           "The editor has a TooltipWindow for the patch browser tooltips");
 
+    // ATC1-c8: each parameter parses back its own value text.
+    {
+        int textMismatches = 0;
+        juce::String firstMismatch;
+        for (auto* p : proc.getParameters()) {
+            auto* ip = dynamic_cast<juce::AudioParameterInt*>(p);
+            if (ip == nullptr) continue;
+            for (int v = ip->getRange().getStart(); v <= ip->getRange().getEnd(); ++v) {
+                const auto text = p->getText(ip->convertTo0to1(static_cast<float>(v)), 64);
+                if (p->getText(p->getValueForText(text), 64) == text) continue;
+                if (textMismatches++ == 0) firstMismatch = p->getName(64) + " \"" + text + "\"";
+            }
+        }
+        std::printf("    Host text round trip: %d mismatches (first: %s)\n", textMismatches, firstMismatch.toRawUTF8());
+        check(textMismatches == 0, "Every parameter reads back the value text a host shows");
+    }
+
     // -------------------------------------------------------------------------
     // 1. Geometry, Uniqueness, Zero-Overlap & Worst-Case Text-Fit
     // -------------------------------------------------------------------------
