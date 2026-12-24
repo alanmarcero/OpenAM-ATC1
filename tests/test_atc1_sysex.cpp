@@ -225,18 +225,22 @@ int main(int argc, char** argv) {
         nonSemDec.set(ParamId::SemFilterMode, 0);
         check(nonSemDec.raw[56] == 1u, "Writing SemFilterMode=0 on non-SEM patch preserves raw[56]=1");
 
-        // Lfo1Wave / Lfo2Wave symmetry (out-of-range -> 0; encode preserves upper 5 bits).
+        // Lfo1Wave / Lfo2Wave read the low 3 bits. Encode keeps the upper 5 bits.
         Patch lw = makeInitPatch(0);
-        lw.raw[4] = 0x39u;
+        lw.raw[4] = 0x3Eu;
         lw.raw[8] = 0x39u;
         Patch lwDec;
         check(decodePatchRaw(lw.raw.data(), kRawPatchBytes, lwDec, 0, 0)
-              && lwDec.get(ParamId::Lfo1Wave) == 0 && lwDec.get(ParamId::Lfo2Wave) == 0,
-              "Lfo1Wave and Lfo2Wave decode out-of-range values symmetrically to 0");
+              && lwDec.get(ParamId::Lfo1Wave) == 0 && lwDec.get(ParamId::Lfo2Wave) == 1,
+              "Lfo1Wave and Lfo2Wave decode the low 3 bits; 6 and 7 decode to 0");
         lwDec.set(ParamId::Lfo1Wave, 2);
         lwDec.set(ParamId::Lfo2Wave, 3);
         check(lwDec.raw[4] == 0x3Au && lwDec.raw[8] == 0x3Bu,
               "Lfo1Wave and Lfo2Wave both preserve upper 5 raw bits on encode");
+        Patch lwRe;
+        check(decodePatchRaw(lwDec.raw.data(), kRawPatchBytes, lwRe, 0, 0)
+              && lwRe.get(ParamId::Lfo1Wave) == 2 && lwRe.get(ParamId::Lfo2Wave) == 3,
+              "Lfo1Wave and Lfo2Wave edits survive a re-decode");
     }
 
     // 3. Single-parameter edit mutates ONLY its own byte/bit and preserves unknown/reserved bytes verbatim.

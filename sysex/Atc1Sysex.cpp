@@ -166,12 +166,12 @@ bool decodePatchRaw(const uint8_t* raw64, size_t len, Patch& outPatch,
     // Bytes 3 & 7: low 4 bits = LFO destination (0..11), bit 4 (0x10) = LFO Key Sync, bit 5 (0x20) = Phase Invert.
     setClamped(ParamId::Lfo1Dest, (raw64[3] & 0x0Fu) <= 11u ? int(raw64[3] & 0x0Fu) : 0);
     setClamped(ParamId::Lfo1KeySync, (raw64[3] & 0x10u) != 0u ? 1 : 0);
-    setClamped(ParamId::Lfo1Wave, raw64[4] <= 5u ? int(raw64[4]) : 0);
+    setClamped(ParamId::Lfo1Wave, (raw64[4] & 0x07u) <= 5u ? int(raw64[4] & 0x07u) : 0);
     setClamped(ParamId::Lfo2Rate, raw64[5]);
     setClamped(ParamId::Lfo2Depth, raw64[6]);
     setClamped(ParamId::Lfo2Dest, (raw64[7] & 0x0Fu) <= 11u ? int(raw64[7] & 0x0Fu) : 7);
     setClamped(ParamId::Lfo2KeySync, (raw64[7] & 0x10u) != 0u ? 1 : 0);
-    setClamped(ParamId::Lfo2Wave, raw64[8] <= 5u ? int(raw64[8]) : 0);
+    setClamped(ParamId::Lfo2Wave, (raw64[8] & 0x07u) <= 5u ? int(raw64[8] & 0x07u) : 0);
     setClamped(ParamId::Osc1Freq, raw64[9]);
     setClamped(ParamId::Osc2Freq, raw64[10]);
     setClamped(ParamId::Osc2Fine, raw64[11]);
