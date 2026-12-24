@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.4] - 2026-12-24
+
+- LFO waves read from the low 3 bits of patch bytes 4 and 8, so patches with extra bits set there play the stored wave.
+- Turning Poly or Unison on while a mono note sounds hands the note to the first card instead of cutting it.
+- Turning Unison or Poly off while notes are releasing lets the releases finish. Unison cut them, and Poly moved them to the mono pitch.
+- Turning Unison or Poly off while a note is held keeps the note on the first card instead of letting it fall silent.
+- With EXT IN GATE on, Unison cards fade out at the end of a release instead of clicking, and turning Unison off during a release no longer clicks when the release ends, and turning Unison or Poly on while no note is held no longer clicks.
+- EXT IN keeps its mono level in Unison and Poly.
+- The encoder steps the INVERT pad through all four states.
+- Right-click menus on the multi-function pads open at the pad.
+- Keys lit on the on-screen keyboard go dark when bypass ends the held notes.
+- The plugin reports a 25 s tail, which covers the longest ENV 2 release, so offline bounces keep the whole release.
+- The README lists only the formats the build makes, and the Bank A names file lists its current SHA-256.
+
 ## [0.1.3] - 2026-12-23
 
 - Raise MSVC `/STACK:16777216` reserve on `test_atc1_dsp` and `OpenAMATC1Shot` for 16-voice Analog Unison engine stack frames on Windows.
