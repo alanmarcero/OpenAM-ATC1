@@ -1886,6 +1886,10 @@ void runAllUiInvariants(const juce::File& tempStorage) {
             pumpAudio(proc, 2, 256, &offM);
         }
 
+        // The ENV 2 release falls 40 dB in its set time, so -60 dB takes 1.5 times as long.
+        check(proc.getTailLengthSeconds() >= 1.5 * atc1::ExpAdsr::paramToSeconds(127),
+              "Tail covers the longest ENV 2 release to -60 dB");
+
         // Editor destruction mid-press releases keybed note.
         {
             auto tmpEd = std::make_unique<OpenAMAtc1Editor>(proc);

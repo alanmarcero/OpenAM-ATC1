@@ -91,7 +91,8 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 15.0; }
+    // ENV 2 Release 127 falls to -60 dB in 22.5 s (15 s to -40 dB). The margin covers the unison gain trims and filter ring.
+    double getTailLengthSeconds() const override { return 25.0; }
 
     int getNumPrograms() override;
     int getCurrentProgram() override;
