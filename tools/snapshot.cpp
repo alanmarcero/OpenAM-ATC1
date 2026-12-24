@@ -619,6 +619,18 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         check(proc.getUiSnapshot().paramValue(atc1::ParamId::Osc1Tri) == triBefore,
               "Alt-click opens unified menu without toggling control");
 
+        // A pad with 2 functions opens its menu at the pad, not at the panel edge.
+        auto& desktop = juce::Desktop::getInstance();
+        const int windowsBefore = desktop.getNumComponents();
+        const auto invBounds = panel.padBounds(atc1::PadInvert);
+        panel.mouseDown(makeMouseEvent(panel, panel.logicalToComponent(invBounds.getCentre()), juce::ModifierKeys::rightButtonModifier));
+        const int menuX = desktop.getNumComponents() > windowsBefore
+            ? desktop.getComponent(desktop.getNumComponents() - 1)->getScreenX() : -1;
+        juce::PopupMenu::dismissAllActiveMenus();
+        const int padX = juce::roundToInt(panel.localPointToGlobal(panel.logicalToComponent(invBounds.getTopLeft())).x);
+        std::printf("    INVERT pad menu x %d, pad x %d\n", menuX, padX);
+        check(std::abs(menuX - padX) <= 2, "Pad menu with 2 functions opens at the pad");
+
         // Pre-seeded 35 native CCs check (1996 manual p. 16, including CC 74 X-Mod Amount).
         int seededCount = 0;
         for (const auto& s : atc1::allParams()) {

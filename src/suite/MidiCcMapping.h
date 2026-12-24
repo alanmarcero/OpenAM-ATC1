@@ -706,12 +706,13 @@ public:
         showMenuAt(std::move(id), anchor.getScreenBounds(), anchor);
     }
 
-    void showMenu(std::vector<juce::String> ids, juce::Component &anchor)
+    void showMenu(std::vector<juce::String> ids, juce::Component &anchor,
+                  juce::Rectangle<int> targetScreenArea = {})
     {
         if (ids.empty())
             return;
         if (ids.size() == 1) {
-            showMenu(std::move(ids.front()), anchor);
+            showMenuAt(std::move(ids.front()), targetScreenArea.isEmpty() ? anchor.getScreenBounds() : targetScreenArea, anchor);
             return;
         }
         juce::PopupMenu menu;
@@ -735,7 +736,14 @@ public:
         menu.addSubMenu("Lock Param", lockSub);
         menu.addSubMenu("CC Assignment", ccSub);
         menu.addSubMenu("Value", valSub);
-        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
+
+        auto opts = juce::PopupMenu::Options().withDeletionCheck(anchor);
+        if (!targetScreenArea.isEmpty())
+            opts = opts.withTargetScreenArea(targetScreenArea);
+        if (targetScreenArea.isEmpty())
+            opts = opts.withTargetComponent(&anchor);
+
+        menu.showMenuAsync(opts,
             [this, paramIds = std::move(ids), values = std::move(valueItems),
              safe = juce::Component::SafePointer<juce::Component>(&anchor)](int selection) {
                 if (safe == nullptr || selection <= 0)

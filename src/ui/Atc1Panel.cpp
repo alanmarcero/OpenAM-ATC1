@@ -1826,7 +1826,7 @@ void Atc1Panel::mouseDown(const juce::MouseEvent& e) {
                 endActiveParamGesture();
                 dragMode_ = DragMode::None;
                 dragEditorSlot_ = -1;
-                processor_.midiCc().showMenu(std::move(ids), *this);
+                processor_.midiCc().showMenu(std::move(ids), *this, logicalToScreenRect(pads_[static_cast<size_t>(i)].rect));
             }
             return;
         }
