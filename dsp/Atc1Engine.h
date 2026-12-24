@@ -406,7 +406,7 @@ private:
     void snapVoiceSmoothers();
     void updateHeldMasks();
     void resetMultiVoices();
-    void releaseAllMultiVoices();
+    void releaseAllMultiVoices(int keep = -1);
     void handMonoVoiceToCard0();
     void wakeCardPhases(PolyVoice& v) noexcept;
     void triggerStackCards(const int* cardIndices, int count, int midiNote, int velocity,

@@ -247,8 +247,10 @@ void Atc1Engine::resetMultiVoices() {
     outHpRX1_ = outHpRY1_ = outHpRX2_ = outHpRY2_ = 0.0;
 }
 
-void Atc1Engine::releaseAllMultiVoices() {
-    for (auto& v : polyVoices_) {
+void Atc1Engine::releaseAllMultiVoices(int keep) {
+    for (int i = 0; i < kMaxVoices; ++i) {
+        if (i == keep) continue;
+        auto& v = polyVoices_[static_cast<size_t>(i)];
         v.gateOpen = false;
         v.sustained = false;
         if (v.env1Stage != ExpAdsr::Stage::Idle) v.env1Stage = ExpAdsr::Stage::Release;
@@ -604,18 +606,46 @@ void Atc1Engine::setParam(ParamId id, int val) {
                 && activeMultiVoices_ == 0 && env2_.isActive()) {
                 handMonoVoiceToCard0();
             }
+            // Poly off keeps the newest held note.
+            int kept = -1;
+            if (clamped == 0 && params_[static_cast<size_t>(ParamId::UnisonOn)] == 0) {
+                for (int i = 0; i < kMaxVoices; ++i) {
+                    const auto& v = polyVoices_[static_cast<size_t>(i)];
+                    if (v.gateOpen && (kept < 0 || v.groupOrder > polyVoices_[static_cast<size_t>(kept)].groupOrder)) {
+                        kept = i;
+                    }
+                }
+            }
+            const int keptNote = kept < 0 ? -1 : polyVoices_[static_cast<size_t>(kept)].note;
+            const bool keptDown = keptNote >= 0
+                && (((keptNote < 64 ? polyPhysLo_ >> keptNote : polyPhysHi_ >> (keptNote - 64)) & 1u) != 0u);
             noteCount_ = 0;
             polyPhysLo_ = polyPhysHi_ = 0;
             gateOpen_ = false;
             env1_.release();
             env2_.release();
             env3_.release();
-            releaseAllMultiVoices();
+            releaseAllMultiVoices(kept);
+            if (kept >= 0) {
+                const auto& v = polyVoices_[static_cast<size_t>(kept)];
+                noteStack_[0] = { v.note, v.velocity, ++noteOrderCounter_, keptDown };
+                noteCount_ = 1;
+                gateOpen_ = true;
+                currentNote_ = v.note;
+                currentVelocity_ = v.velocity;
+                targetPitch_ = v.targetPitch;
+                glideRampPitch_ = v.glideRampPitch;
+                glidePitch_ = v.glidePitch;
+            }
             updateHeldMasks();
         } else if (!isMultiMode()) {
-            // New notes play on card 0 until the released cards finish.
-            releaseAllMultiVoices();
-            if (gateOpen_) {
+            // Card 0 keeps a held note and takes new notes until the released cards finish.
+            const bool keepCard0 = gateOpen_ && polyVoices_[0].gateOpen;
+            releaseAllMultiVoices(keepCard0 ? 0 : -1);
+            if (keepCard0) {
+                polyVoices_[0].stackCount = 1;
+                polyVoices_[0].slot = 0;
+            } else if (gateOpen_) {
                 env1_.trigger(false);
                 env2_.trigger(false);
                 env3_.trigger(false);
@@ -949,7 +979,7 @@ void Atc1Engine::applyNoteSelection(int prevNote, bool isFreshKeyOn, bool wasSus
             if (params_[static_cast<size_t>(ParamId::Lfo1KeySync)] != 0) lfo1_.keyReset();
             if (params_[static_cast<size_t>(ParamId::Lfo2KeySync)] != 0) lfo2_.keyReset();
         } else {
-            for (int i = 0; i < n; ++i) {
+            for (int i = 0; i < kMaxVoices; ++i) {
                 auto& v = polyVoices_[static_cast<size_t>(i)];
                 if (v.gateOpen) {
                     v.note = currentNote_;
@@ -1810,7 +1840,8 @@ void Atc1Engine::processMultiVoiceSample(double extSample, double masterGain, fl
 
         float hp = cardOut;
         float lowWeighted = 0.0f;
-        if (analogActive && v.stackCount >= 2) {
+        // A card that leaves a stack fades its Body gain to 0 without a step.
+        if (analogActive && (v.stackCount >= 2 || std::abs(v.body.gain) > 1e-4f)) {
             if (v.freshTrigger || (v.tuneCountdown & 15u) == 0u) {
                 const float a1 = (o1Tri || o1Saw || o1Pul) ? static_cast<float>(g1) : 0.0f;
                 const float a2 = (!osc2Sync && !osc2Free && (o2Tri || o2Saw || o2Pul)) ? static_cast<float>(g2) : 0.0f;

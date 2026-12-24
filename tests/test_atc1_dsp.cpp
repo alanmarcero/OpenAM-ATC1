@@ -1855,7 +1855,8 @@ int main(int argc, char** argv) {
             pt.set(ParamId::Env2Release, 46);
             constexpr int kHalf = 12000;
             std::vector<float> outL(2 * kHalf), outR(2 * kHalf);
-            auto checkModeSwitch = [&](ParamId mode, int to, bool releaseFirst, const char* label, const char* what) {
+            auto checkModeSwitch = [&](ParamId mode, int to, bool releaseFirst, bool keepsNote, const char* label,
+                                       const char* what) {
                 Patch pm = pt;
                 pm.set(mode, 1 - to);
                 Atc1Engine eng;
@@ -1889,18 +1890,26 @@ int main(int argc, char** argv) {
                 };
                 const int zcBefore = crossings(kHalf - 1920, kHalf);
                 const int zcAfter = crossings(kHalf, kHalf + 1920);
-                std::printf("  %s: max step %.5f (steady %.5f), 10 ms RMS %.4f -> %.4f, crossings %d -> %d\n",
-                            label, switchStep, steadyStep, rmsBefore, rmsAfter, zcBefore, zcAfter);
-                check(switchStep < 2.0f * steadyStep && rmsAfter > 0.5 * rmsBefore && std::abs(zcAfter - zcBefore) <= 2, what);
+                const double rmsLate = rmsOf(outL, 2 * kHalf - 2400, 2 * kHalf);
+                std::printf("  %s: max step %.5f (steady %.5f), 10 ms RMS %.4f -> %.4f, crossings %d -> %d, "
+                            "RMS 200-250 ms after %.4f\n",
+                            label, switchStep, steadyStep, rmsBefore, rmsAfter, zcBefore, zcAfter, rmsLate);
+                check(switchStep < 2.0f * steadyStep && rmsAfter > 0.5 * rmsBefore && std::abs(zcAfter - zcBefore) <= 2
+                          && (!keepsNote || rmsLate > 0.5 * rmsBefore),
+                      what);
             };
-            checkModeSwitch(ParamId::UnisonPoly, 1, false, "Poly on during a mono note",
+            checkModeSwitch(ParamId::UnisonPoly, 1, false, false, "Poly on during a mono note",
                             "Turning Poly on during a held mono note plays its release without a step");
-            checkModeSwitch(ParamId::UnisonOn, 1, true, "Unison on during a mono release",
+            checkModeSwitch(ParamId::UnisonOn, 1, true, false, "Unison on during a mono release",
                             "Turning Unison on during a mono release keeps the release without a step");
-            checkModeSwitch(ParamId::UnisonOn, 0, true, "Unison off during a Unison release",
+            checkModeSwitch(ParamId::UnisonOn, 0, true, false, "Unison off during a Unison release",
                             "Turning Unison off during a Unison release keeps the release without a step");
-            checkModeSwitch(ParamId::UnisonPoly, 0, true, "Poly off during a Poly release",
+            checkModeSwitch(ParamId::UnisonPoly, 0, true, false, "Poly off during a Poly release",
                             "Turning Poly off during a Poly release keeps the release without a step");
+            checkModeSwitch(ParamId::UnisonOn, 0, false, true, "Unison off during a held Unison note",
+                            "Turning Unison off during a held Unison note keeps the note without a gap or a step");
+            checkModeSwitch(ParamId::UnisonPoly, 0, false, true, "Poly off during a held Poly note",
+                            "Turning Poly off during a held Poly note keeps the note without a gap or a step");
 
             Patch pu = pt;
             pu.set(ParamId::UnisonOn, 1);
