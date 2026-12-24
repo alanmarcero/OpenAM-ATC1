@@ -1553,7 +1553,10 @@ void Atc1Engine::processMultiVoiceSample(double extSample, double masterGain, fl
     for (int ci = 0; ci < kMaxVoices; ++ci) {
         auto& v = polyVoices_[static_cast<size_t>(ci)];
         const bool thruCard = (ci == 0 && thruActive && !v.isActive());
-        if (!v.isActive() && !thruCard) {
+        // EXT IN GATE holds the VCA open. An idle card fades out in 5 ms.
+        const bool leaving = !v.isActive() && !thruCard && thruActive
+            && v.lastActiveSample == sampleCounter_ && v.centerGain > 0.0f;
+        if (!v.isActive() && !thruCard && !leaving) {
             v.extSend = 0.0;
             continue;
         }
@@ -1865,10 +1868,11 @@ void Atc1Engine::processMultiVoiceSample(double extSample, double masterGain, fl
         // The send divides by the group count, the stack size and the card's mid gain.
         const double extTarget = 2.0 / (double(extGroups) * double(v.stackCount) * double(targetPanL + targetPanR));
         v.extSend += (extTarget - v.extSend) * paramSmoothCoeff_;
-        const float frac = v.transition.advance(v.stackCount, dt, v.freshTrigger);
-        v.panL += frac * (targetPanL - v.panL);
-        v.panR += frac * (targetPanR - v.panR);
-        v.centerGain += frac * (targetGain - v.centerGain);
+        const float keep = leaving ? 0.0f : 1.0f;
+        const float frac = v.transition.advance(leaving ? 0 : v.stackCount, dt, v.freshTrigger);
+        v.panL += frac * (keep * targetPanL - v.panL);
+        v.panR += frac * (keep * targetPanR - v.panR);
+        v.centerGain += frac * (keep * targetGain - v.centerGain);
         v.freshTrigger = false;
 
         sumL += hp * v.panL + lowWeighted * v.centerGain;

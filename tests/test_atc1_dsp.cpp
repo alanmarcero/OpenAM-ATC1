@@ -1987,6 +1987,61 @@ int main(int argc, char** argv) {
                   }),
                   "EXT IN level stays within 1 dB of mono for Unison, Poly and the idle EXT IN GATE card");
         }
+
+        // 9g. EXT IN GATE: Unison cards leave the sum after the release without a step.
+        {
+            constexpr int kLen = 48000;
+            std::vector<float> extSine(kLen), gateL(kLen), gateR(kLen);
+            int s = 0;
+            while (s < kLen) {
+                extSine[size_t(s)] = 0.1f * std::sin(float(2.0 * kPi * 1000.0 * double(s) / 48000.0));
+                ++s;
+            }
+            Patch pg = makeInitPatch(0);
+            pg.set(ParamId::Mix1, 0);
+            pg.set(ParamId::Mix2, 0);
+            pg.set(ParamId::NoiseLevel, 0);
+            pg.set(ParamId::ExtInLevel, 127);
+            pg.set(ParamId::ExtInThru, 1);
+            pg.set(ParamId::VcfCutoff, 127);
+            pg.set(ParamId::VcfResonance, 0);
+            pg.set(ParamId::Env2Release, 46);
+            pg.set(ParamId::UnisonOn, 1);
+            pg.set(ParamId::UnisonVoices, 16);
+            Atc1Engine eng;
+            eng.prepare(48000.0);
+            eng.loadPatch(pg, true);
+            eng.noteOn(48, 100);
+            eng.processBlock(gateL.data(), gateR.data(), extSine.data(), 9600, 1.0f);
+            eng.noteOff(48);
+            int idleAt = -1;
+            int pos = 9600;
+            while (pos < kLen) {
+                eng.processBlock(gateL.data() + pos, gateR.data() + pos, extSine.data() + pos, 32, 1.0f);
+                if (idleAt < 0 && eng.activeVoices() <= 1) idleAt = pos;
+                pos += 32;
+            }
+            check(idleAt > 9600 && idleAt + 1440 < kLen, "The Unison cards go idle inside the EXT IN GATE render");
+            if (idleAt > 9600 && idleAt + 1440 < kLen) {
+                float steadyStep = 0.0f;
+                float idleStep = 0.0f;
+                int i = idleAt - 4800;
+                while (i < idleAt + 480) {
+                    float& peak = (i < idleAt - 32) ? steadyStep : idleStep;
+                    peak = std::max(peak, std::abs(gateL[size_t(i)] - gateL[size_t(i - 1)]));
+                    ++i;
+                }
+                const double rmsBefore = rmsOf(gateL, size_t(idleAt - 480), size_t(idleAt));
+                const double rmsAfter = rmsOf(gateL, size_t(idleAt), size_t(idleAt + 480));
+                const double rmsSettled = rmsOf(gateL, size_t(idleAt + 960), size_t(idleAt + 1440));
+                std::printf("  EXT IN GATE, Unison 16 cards go idle at %.3f s: max step %.5f (steady %.5f), "
+                            "10 ms RMS %.4f -> %.4f, 20-30 ms after %.4f\n",
+                            double(idleAt) / 48000.0, idleStep, steadyStep, rmsBefore, rmsAfter, rmsSettled);
+                check(idleStep < 1.5f * steadyStep && rmsAfter > 0.7 * rmsBefore
+                          && std::abs(20.0 * std::log10(rmsSettled / rmsBefore)) < 1.5,
+                      "With EXT IN GATE on, the Unison cards leave the sum without a step");
+            }
+        }
     }
 
     std::printf("test_atc1_dsp: %s (%d failures)\n", gFails == 0 ? "PASSED" : "FAILED", gFails);
