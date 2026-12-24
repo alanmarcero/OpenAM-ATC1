@@ -1838,6 +1838,45 @@ int main(int argc, char** argv) {
             checkSmoothRelease(false);
             checkSmoothRelease(true);
         }
+
+        // 9e. Turning Poly on during a held mono note plays the note's release without a step.
+        {
+            Atc1Engine eng;
+            eng.prepare(48000.0);
+            Patch pt = makeInitPatch(0);
+            pt.set(ParamId::Osc1Tri, 1);
+            pt.set(ParamId::Osc1Saw, 0);
+            pt.set(ParamId::Osc1Pul, 0);
+            pt.set(ParamId::Mix1, 110);
+            pt.set(ParamId::Mix2, 0);
+            pt.set(ParamId::VcfCutoff, 127);
+            pt.set(ParamId::VcfResonance, 0);
+            pt.set(ParamId::Env1Amount, 0);
+            pt.set(ParamId::Env2Attack, 0);
+            pt.set(ParamId::Env2Sustain, 127);
+            pt.set(ParamId::Env2Release, 46);
+            eng.loadPatch(pt, true);
+            eng.noteOn(48, 110);
+            constexpr int kHalf = 12000;
+            std::vector<float> outL(2 * kHalf), outR(2 * kHalf);
+            eng.processBlock(outL.data(), outR.data(), nullptr, kHalf, 1.0f);
+            eng.setParam(ParamId::UnisonPoly, 1);
+            eng.processBlock(outL.data() + kHalf, outR.data() + kHalf, nullptr, kHalf, 1.0f);
+            float steadyStep = 0.0f;
+            float switchStep = 0.0f;
+            int i = kHalf - 2400;
+            while (i < kHalf + 480) {
+                float& peak = (i < kHalf) ? steadyStep : switchStep;
+                peak = std::max(peak, std::abs(outL[size_t(i)] - outL[size_t(i - 1)]));
+                ++i;
+            }
+            const double rmsBefore = rmsOf(outL, kHalf - 480, kHalf);
+            const double rmsAfter = rmsOf(outL, kHalf, kHalf + 480);
+            std::printf("  Poly on during a mono note: max step %.5f (steady %.5f), 10 ms RMS %.4f -> %.4f\n",
+                        switchStep, steadyStep, rmsBefore, rmsAfter);
+            check(switchStep < 2.0f * steadyStep && rmsAfter > 0.5 * rmsBefore,
+                  "Turning Poly on during a held mono note plays its release without a step");
+        }
     }
 
     std::printf("test_atc1_dsp: %s (%d failures)\n", gFails == 0 ? "PASSED" : "FAILED", gFails);

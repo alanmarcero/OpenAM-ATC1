@@ -565,6 +565,40 @@ void Atc1Engine::setParam(ParamId id, int val) {
     }
     if ((id == ParamId::UnisonOn || id == ParamId::UnisonPoly || id == ParamId::UnisonVoices) && clamped != prev) {
         if (id == ParamId::UnisonPoly) {
+            // processMultiVoiceSample does not render the mono voice. Card 0 plays the mono release.
+            if (clamped != 0 && params_[static_cast<size_t>(ParamId::UnisonOn)] == 0
+                && activeMultiVoices_ == 0 && env2_.isActive()) {
+                auto& v = polyVoices_[0];
+                v.filters = filters_;
+                v.transition = {};
+                v.osc1Phase = osc1Phase_;
+                v.osc2Phase = osc2Phase_;
+                v.osc2SyncBlep = osc2SyncBlep_;
+                v.osc2SyncSkip = osc2SyncSkip_;
+                v.accentWow = accentWow_;
+                v.env1Val = env1_.currentValue();
+                v.env2Val = env2_.currentValue();
+                v.env3Val = env3_.currentValue();
+                v.env1Stage = env1_.isActive() ? ExpAdsr::Stage::Release : ExpAdsr::Stage::Idle;
+                v.env2Stage = ExpAdsr::Stage::Release;
+                v.env3Stage = env3_.isActive() ? ExpAdsr::Stage::Release : ExpAdsr::Stage::Idle;
+                v.targetPitch = targetPitch_;
+                v.glideRampPitch = glideRampPitch_;
+                v.glidePitch = glidePitch_;
+                v.note = currentNote_;
+                v.velocity = currentVelocity_;
+                v.slot = 0;
+                v.stackCount = 1;
+                v.panL = v.panR = v.centerGain = 1.0f;
+                outHpLX1_ = outHpRX1_ = outHpX1_;
+                outHpLY1_ = outHpRY1_ = outHpY1_;
+                outHpLX2_ = outHpRX2_ = outHpX2_;
+                outHpLY2_ = outHpRY2_ = outHpY2_;
+                activeMultiVoices_ = 1;
+                env1_.reset();
+                env2_.reset();
+                env3_.reset();
+            }
             noteCount_ = 0;
             polyPhysLo_ = polyPhysHi_ = 0;
             gateOpen_ = false;
