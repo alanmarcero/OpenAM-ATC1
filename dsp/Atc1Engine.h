@@ -357,6 +357,7 @@ private:
         double noiseLp1 = 0.0;
         double noiseLp2 = 0.0;
         double accentWow = 0.0;
+        double extSend = 0.0;
         double env1Val = 0.0;
         double env2Val = 0.0;
         double env3Val = 0.0;

@@ -576,6 +576,7 @@ void Atc1Engine::setParam(ParamId id, int val) {
                 v.osc2SyncBlep = osc2SyncBlep_;
                 v.osc2SyncSkip = osc2SyncSkip_;
                 v.accentWow = accentWow_;
+                v.extSend = 1.0;
                 v.env1Val = env1_.currentValue();
                 v.env2Val = env2_.currentValue();
                 v.env3Val = env3_.currentValue();
@@ -1510,11 +1511,21 @@ void Atc1Engine::processMultiVoiceSample(double extSample, double masterGain, fl
     uint32_t newestEnv3Order = 0;
     double newestEnv3Mod = 0.0;
     const bool thruActive = extThruSmooth_ > 1e-4;
+    const int extGroups = std::max(1, static_cast<int>(std::count_if(polyVoices_.begin(), polyVoices_.end(),
+        [](const PolyVoice& v) { return v.isActive() && v.slot == 0; }))
+        + ((thruActive && !polyVoices_[0].isActive()) ? 1 : 0));
 
     for (int ci = 0; ci < kMaxVoices; ++ci) {
         auto& v = polyVoices_[static_cast<size_t>(ci)];
         const bool thruCard = (ci == 0 && thruActive && !v.isActive());
-        if (!v.isActive() && !thruCard) continue;
+        if (!v.isActive() && !thruCard) {
+            v.extSend = 0.0;
+            continue;
+        }
+        if (thruCard) {
+            v.stackCount = 1;
+            v.slot = 0;
+        }
 
         if (isPolyMode()) {
             if (glideOn) {
@@ -1631,7 +1642,8 @@ void Atc1Engine::processMultiVoiceSample(double extSample, double masterGain, fl
         double cardResTrim = 0.0;
         float cardGainTrim = 1.0f;
 
-        if (analogActive && uni.vintage > 0.0f) {
+        // The idle EXT IN GATE card has no component trims, so its level matches the mono path.
+        if (analogActive && uni.vintage > 0.0f && !thruCard) {
             if ((v.tuneCountdown & 31u) == 0u) {
                 v.wander1 = openam_unison::wander(card * 2u, elapsedSec);
                 v.wander2 = openam_unison::wander(card * 2u + 1u, elapsedSec);
@@ -1757,7 +1769,7 @@ void Atc1Engine::processMultiVoiceSample(double extSample, double masterGain, fl
         const double g1 = mixerChannelGain(mix1Smooth_ + mwO1Lvl + e3O1Lvl + lfoO1Lvl);
         const double g2 = mixerChannelGain(mix2Smooth_ + mwO2Lvl + e3O2Lvl + lfoO2Lvl);
         const double gN = mixerChannelGain(noiseSmooth_ + mwNoise + e3Noise + lfoNoise);
-        const double mixRaw = (osc1Out * g1 + osc2Out * g2 + v.noiseLp2 * gN * 0.72) * 0.34 + extSample * gExt * 1.35;
+        const double mixRaw = (osc1Out * g1 + osc2Out * g2 + v.noiseLp2 * gN * 0.72) * 0.34 + extSample * gExt * 1.35 * v.extSend;
 
         const double keyTrackUnits = (pitchVcf + octSemi - 48.0) * ((127.0 / 10.66) / 12.0) * keyTrackNorm;
         const double env1Units = env1Mod * (92.0 + accent01 * 38.0);
@@ -1812,6 +1824,10 @@ void Atc1Engine::processMultiVoiceSample(double extSample, double masterGain, fl
         const float panAngle = (panPos + 1.0f) * 0.78539816f;
         const float targetPanL = targetGain * 1.41421356f * std::cos(panAngle);
         const float targetPanR = targetGain * 1.41421356f * std::sin(panAngle);
+        // Every card gets the same EXT IN signal, so the cards add in amplitude.
+        // The send divides by the group count, the stack size and the card's mid gain.
+        const double extTarget = 2.0 / (double(extGroups) * double(v.stackCount) * double(targetPanL + targetPanR));
+        v.extSend += (extTarget - v.extSend) * paramSmoothCoeff_;
         const float frac = v.transition.advance(v.stackCount, dt, v.freshTrigger);
         v.panL += frac * (targetPanL - v.panL);
         v.panR += frac * (targetPanR - v.panR);

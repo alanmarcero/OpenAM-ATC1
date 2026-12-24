@@ -1877,6 +1877,65 @@ int main(int argc, char** argv) {
             check(switchStep < 2.0f * steadyStep && rmsAfter > 0.5 * rmsBefore,
                   "Turning Poly on during a held mono note plays its release without a step");
         }
+
+        // 9f. EXT IN keeps the mono level for every card count (EXT IN GATE on, oscillators muted).
+        {
+            constexpr int kLen = 24000;
+            std::vector<float> extSine(kLen), extL(kLen), extR(kLen);
+            int s = 0;
+            while (s < kLen) {
+                extSine[size_t(s)] = 0.1f * std::sin(float(2.0 * kPi * 1000.0 * double(s) / 48000.0));
+                ++s;
+            }
+            Patch px = makeInitPatch(0);
+            px.set(ParamId::Mix1, 0);
+            px.set(ParamId::Mix2, 0);
+            px.set(ParamId::NoiseLevel, 0);
+            px.set(ParamId::ExtInLevel, 127);
+            px.set(ParamId::ExtInThru, 1);
+            px.set(ParamId::VcfCutoff, 127);
+            px.set(ParamId::VcfResonance, 0);
+            px.set(ParamId::VcfKeytrack, 0);
+            px.set(ParamId::Env1Amount, 0);
+            px.set(ParamId::Env2Attack, 0);
+            px.set(ParamId::Env2Decay, 0);
+            px.set(ParamId::Env2Sustain, 0);
+            px.set(ParamId::Env2Release, 0);
+            auto extLevelDb = [&](int unisonOn, int poly, int voices, const std::vector<int>& notes, bool release) {
+                Atc1Engine eng;
+                eng.prepare(48000.0);
+                Patch pc = px;
+                pc.set(ParamId::UnisonOn, unisonOn);
+                pc.set(ParamId::UnisonPoly, poly);
+                pc.set(ParamId::UnisonVoices, voices);
+                eng.loadPatch(pc, true);
+                std::for_each(notes.begin(), notes.end(), [&eng](int note) { eng.noteOn(note, 100); });
+                eng.processBlock(extL.data(), extR.data(), extSine.data(), kLen, 1.0f);
+                if (release) {
+                    std::for_each(notes.begin(), notes.end(), [&eng](int note) { eng.noteOff(note); });
+                    eng.processBlock(extL.data(), extR.data(), extSine.data(), kLen, 1.0f);
+                }
+                return std::array<double, 2>{ 20.0 * std::log10(rmsOf(extL, kLen / 2, kLen)),
+                                              20.0 * std::log10(rmsOf(extR, kLen / 2, kLen)) };
+            };
+            const auto ref = extLevelDb(0, 0, 4, {}, false);
+            const std::vector<std::array<double, 2>> cases = {
+                extLevelDb(0, 0, 4, { 48 }, false),
+                extLevelDb(1, 0, 4, { 48 }, false),
+                extLevelDb(1, 0, 16, { 48 }, false),
+                extLevelDb(0, 1, 4, { 48, 52, 55, 59 }, false),
+                extLevelDb(1, 0, 4, { 48 }, true),
+            };
+            std::printf("  EXT IN dB vs mono idle (L/R): mono note %+.2f/%+.2f, unison 4 %+.2f/%+.2f, "
+                        "unison 16 %+.2f/%+.2f, poly 4 notes %+.2f/%+.2f, idle after unison 4 %+.2f/%+.2f\n",
+                        cases[0][0] - ref[0], cases[0][1] - ref[1], cases[1][0] - ref[0], cases[1][1] - ref[1],
+                        cases[2][0] - ref[0], cases[2][1] - ref[1], cases[3][0] - ref[0], cases[3][1] - ref[1],
+                        cases[4][0] - ref[0], cases[4][1] - ref[1]);
+            check(std::all_of(cases.begin(), cases.end(), [&ref](const std::array<double, 2>& db) {
+                      return std::abs(db[0] - ref[0]) < 1.0 && std::abs(db[1] - ref[1]) < 1.0;
+                  }),
+                  "EXT IN level stays within 1 dB of mono for Unison, Poly and the idle EXT IN GATE card");
+        }
     }
 
     std::printf("test_atc1_dsp: %s (%d failures)\n", gFails == 0 ? "PASSED" : "FAILED", gFails);
