@@ -1329,8 +1329,8 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                 check(fresh.getUiSnapshot().activeBank == 0 && fresh.getUiSnapshot().activeSlot == 0
                       && fresh.getUiSnapshot().patchName == "BA AlwaysMini",
                       "uiStepProgram(-1) steps back to Alan M Bank A slot 0");
-                check(fresh.getLatencySamples() > 0 && std::abs(fresh.getTailLengthSeconds() - 15.0) < 1e-6,
-                      "Reports positive oversampler latency and 15.0 s tail length");
+                check(fresh.getLatencySamples() > 0 && std::abs(fresh.getTailLengthSeconds() - 25.0) < 1e-6,
+                      "Reports positive oversampler latency and 25.0 s tail length");
 
                 // OctaveTranspose is per-patch; PatchVolume is global.
                 fresh.uiSelectProgram(OpenAMAtc1Processor::kFirstFactoryBankIndex, 0);
