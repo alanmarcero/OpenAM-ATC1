@@ -5,7 +5,7 @@ OpenAM-ATC1 embeds **5 read-only banks (640 slots total)** in `OpenAMATC1Data`:
 | File | Bank | Slots | Size (bytes) | SHA-256 | Cartridge |
 |---|---|---|---:|---|---|
 | `Alan_M_ATC1_Bank_A.syx` | Bank 1 (`001–128`) | 128 | 8,202 | `05060218ed5c715f43e492e5daed04f32ffa047b964f73f119f3c3f1be4b905d` | Per-patch (`MINI` / `S.E.M.` / `303`) |
-| `Alan_M_ATC1_Bank_A_names.txt` | Bank 1 names | 128 lines | 1,663 | `fd5898bb26edddab0f360da6e2caf8d58ff1ea6f51b344b47ef8c676765141e6` | Companion text (1 name/line) |
+| `Alan_M_ATC1_Bank_A_names.txt` | Bank 1 names | 128 lines | 1,663 | `117c38ea0304a1b0d4bc69693569c8a8bdf1a3bc279bd1a3991287938b436098` | Companion text (1 name/line) |
 | `atc1_factory_1998_bank1.syx` | Bank 2 (`129–256`) | 128 | 8,202 | `dffce2c88f10442c89183403e4367433664e99522cf24c3e671b92e66ca19268` | `MINI` |
 | `atc1_factory_1998_bank2.syx` | Bank 3 (`257–384`) | 128 | 8,202 | `daafd7de8f931d699bebc86a8bb02b724f48388886f2243c89101ff954048ac6` | `S.E.M.` |
 | `atc1_factory_1998_bank3.syx` | Bank 4 (`385–512`) | 128 | 8,202 | `190882c3f89f1701c92b752eeb1cba3328dfea7842d50c26ce725c354388afce` | `303` |
