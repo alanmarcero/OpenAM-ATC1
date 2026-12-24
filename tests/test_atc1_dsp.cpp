@@ -1839,7 +1839,7 @@ int main(int argc, char** argv) {
             checkSmoothRelease(true);
         }
 
-        // 9e. Turning Poly on during a held mono note, or Unison on during its release, keeps the sound without a step.
+        // 9e. Unison and Poly switches keep a note's level and pitch, with no click.
         {
             Patch pt = makeInitPatch(0);
             pt.set(ParamId::Osc1Tri, 1);
@@ -1855,15 +1855,17 @@ int main(int argc, char** argv) {
             pt.set(ParamId::Env2Release, 46);
             constexpr int kHalf = 12000;
             std::vector<float> outL(2 * kHalf), outR(2 * kHalf);
-            auto checkModeSwitch = [&](ParamId mode, bool releaseFirst, const char* label, const char* what) {
+            auto checkModeSwitch = [&](ParamId mode, int to, bool releaseFirst, const char* label, const char* what) {
+                Patch pm = pt;
+                pm.set(mode, 1 - to);
                 Atc1Engine eng;
                 eng.prepare(48000.0);
-                eng.loadPatch(pt, true);
+                eng.loadPatch(pm, true);
                 eng.noteOn(48, 110);
                 eng.processBlock(outL.data(), outR.data(), nullptr, kHalf - 2400, 1.0f);
                 if (releaseFirst) eng.noteOff(48);
                 eng.processBlock(outL.data() + kHalf - 2400, outR.data() + kHalf - 2400, nullptr, 2400, 1.0f);
-                eng.setParam(mode, 1);
+                eng.setParam(mode, to);
                 eng.processBlock(outL.data() + kHalf, outR.data() + kHalf, nullptr, kHalf, 1.0f);
                 float steadyStep = 0.0f;
                 float switchStep = 0.0f;
@@ -1875,14 +1877,47 @@ int main(int argc, char** argv) {
                 }
                 const double rmsBefore = rmsOf(outL, kHalf - 480, kHalf);
                 const double rmsAfter = rmsOf(outL, kHalf, kHalf + 480);
-                std::printf("  %s: max step %.5f (steady %.5f), 10 ms RMS %.4f -> %.4f\n",
-                            label, switchStep, steadyStep, rmsBefore, rmsAfter);
-                check(switchStep < 2.0f * steadyStep && rmsAfter > 0.5 * rmsBefore, what);
+                // Zero crossings measure the pitch.
+                auto crossings = [&](int from, int end) {
+                    int count = 0;
+                    int k = from + 1;
+                    while (k < end) {
+                        count += (outL[size_t(k - 1)] < 0.0f) != (outL[size_t(k)] < 0.0f) ? 1 : 0;
+                        ++k;
+                    }
+                    return count;
+                };
+                const int zcBefore = crossings(kHalf - 1920, kHalf);
+                const int zcAfter = crossings(kHalf, kHalf + 1920);
+                std::printf("  %s: max step %.5f (steady %.5f), 10 ms RMS %.4f -> %.4f, crossings %d -> %d\n",
+                            label, switchStep, steadyStep, rmsBefore, rmsAfter, zcBefore, zcAfter);
+                check(switchStep < 2.0f * steadyStep && rmsAfter > 0.5 * rmsBefore && std::abs(zcAfter - zcBefore) <= 2, what);
             };
-            checkModeSwitch(ParamId::UnisonPoly, false, "Poly on during a mono note",
+            checkModeSwitch(ParamId::UnisonPoly, 1, false, "Poly on during a mono note",
                             "Turning Poly on during a held mono note plays its release without a step");
-            checkModeSwitch(ParamId::UnisonOn, true, "Unison on during a mono release",
+            checkModeSwitch(ParamId::UnisonOn, 1, true, "Unison on during a mono release",
                             "Turning Unison on during a mono release keeps the release without a step");
+            checkModeSwitch(ParamId::UnisonOn, 0, true, "Unison off during a Unison release",
+                            "Turning Unison off during a Unison release keeps the release without a step");
+            checkModeSwitch(ParamId::UnisonPoly, 0, true, "Poly off during a Poly release",
+                            "Turning Poly off during a Poly release keeps the release without a step");
+
+            Patch pu = pt;
+            pu.set(ParamId::UnisonOn, 1);
+            Atc1Engine eng;
+            eng.prepare(48000.0);
+            eng.loadPatch(pu, true);
+            eng.noteOn(48, 110);
+            eng.processBlock(outL.data(), outR.data(), nullptr, kHalf, 1.0f);
+            eng.noteOff(48);
+            eng.setParam(ParamId::UnisonOn, 0);
+            eng.processBlock(outL.data() + kHalf, outR.data() + kHalf, nullptr, 4800, 1.0f);
+            eng.noteOn(55, 110);
+            eng.processBlock(outL.data() + kHalf + 4800, outR.data() + kHalf + 4800, nullptr, kHalf - 4800, 1.0f);
+            const double rmsHeld = rmsOf(outL, kHalf - 2400, kHalf);
+            const double rmsNewNote = rmsOf(outL, kHalf + 7200, kHalf + 9600);
+            std::printf("  Note during the Unison release after Unison off: RMS %.4f (held stack %.4f)\n", rmsNewNote, rmsHeld);
+            check(rmsNewNote > 0.25 * rmsHeld, "A note played while the cards finish their release sounds at once");
         }
 
         // 9f. EXT IN keeps the mono level for every card count (EXT IN GATE on, oscillators muted).

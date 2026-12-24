@@ -613,10 +613,9 @@ void Atc1Engine::setParam(ParamId id, int val) {
             releaseAllMultiVoices();
             updateHeldMasks();
         } else if (!isMultiMode()) {
+            // New notes play on card 0 until the released cards finish.
             releaseAllMultiVoices();
-            if (!gateOpen_) {
-                activeMultiVoices_ = 0;
-            } else {
+            if (gateOpen_) {
                 env1_.trigger(false);
                 env2_.trigger(false);
                 env3_.trigger(false);
@@ -932,7 +931,7 @@ void Atc1Engine::applyNoteSelection(int prevNote, bool isFreshKeyOn, bool wasSus
     }
     hasPlayedNote_ = true;
 
-    if (isMultiMode()) {
+    if (isMultiMode() || activeMultiVoices_ > 0) {
         const int n = activeStackSize();
         if (shouldRetrigger) {
             int cards[kMaxVoices]{};
@@ -1533,7 +1532,8 @@ void Atc1Engine::processMultiVoiceSample(double extSample, double masterGain, fl
             v.slot = 0;
         }
 
-        if (isPolyMode()) {
+        // With Unison and Poly off, each card keeps its own pitch.
+        if (isPolyMode() || !isMultiMode()) {
             if (glideOn) {
                 if (glideTime > 0) {
                     const double diff = v.targetPitch - v.glideRampPitch;
@@ -1585,7 +1585,7 @@ void Atc1Engine::processMultiVoiceSample(double extSample, double masterGain, fl
             params_[static_cast<size_t>(ParamId::Env3Sustain)],
             params_[static_cast<size_t>(ParamId::Env3Release)]);
 
-        if (v.isActive() || thruCard) ++liveVoices;
+        if (v.isActive() || (thruCard && isMultiMode())) ++liveVoices;
 
         const double e1Vel = velGain(ParamId::Env1VelSens);
         const double e3Vel = velGain(ParamId::Env3VelSens);
