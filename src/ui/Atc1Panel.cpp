@@ -25,6 +25,8 @@ constexpr atc1::ParamId kUnisonKnobParams[3] = {
     atc1::ParamId::UnisonDetune,
     atc1::ParamId::UnisonSpread
 };
+// INVERT pad LED codes, indexed by (Env3Invert << 1) | Env1Invert (manual p. 8).
+constexpr const char* kInvertLed[4] = { "OFF", "UCF", "En3", "F-3" };
 
 // Uniform scale from measured 2U hardware mm (482.6 x 88.9 mm) centered in 1440 x 256 logical px.
 constexpr float kPxPerMm = kFaceH / 88.9f;
@@ -807,6 +809,10 @@ void Atc1Panel::paintFaceplateDynamic(juce::Graphics& g) const {
     }
     if (ledText.empty() && snap_.selectedPad == atc1::PadExitBank) {
         ledText = formatPatchLed3(snap_.activeBank, snap_.activeSlot);
+    }
+    if (ledText.empty() && snap_.selectedPad == atc1::PadInvert) {
+        ledText = kInvertLed[(snap_.paramValue(atc1::ParamId::Env1Invert) != 0 ? 1 : 0)
+                             | (snap_.paramValue(atc1::ParamId::Env3Invert) != 0 ? 2 : 0)];
     }
     if (ledText.empty()) {
         ledText = atc1::formatLed3(snap_.activeEditParam, snap_.paramValue(snap_.activeEditParam));
@@ -1863,10 +1869,9 @@ void Atc1Panel::mouseDown(const juce::MouseEvent& e) {
                 return;
             }
             if (i == atc1::PadInvert) {
-                static constexpr const char* kInv[4] = { "OFF", "UCF", "En3", "F-3" };
                 const int mask = (snap_.paramValue(atc1::ParamId::Env1Invert) != 0 ? 1 : 0)
                                | (snap_.paramValue(atc1::ParamId::Env3Invert) != 0 ? 2 : 0);
-                ledBannerText_ = kInv[mask];
+                ledBannerText_ = kInvertLed[mask];
                 ledBannerTicks_ = -1;
                 repaint();
             }

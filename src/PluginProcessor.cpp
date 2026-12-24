@@ -1442,6 +1442,23 @@ void OpenAMAtc1Processor::uiStepEncoder(int deltaSteps) {
         return;
     }
 
+    // The encoder steps the INVERT pad through its 4 states: OFF, UCF, En3, F-3 (manual p. 8).
+    if (selectedPad_.load(std::memory_order_relaxed) == atc1::PadInvert) {
+        auto readBit = [&](atc1::ParamId p) {
+            return std::lround(midiCc_.valueFor(rawParams_[static_cast<size_t>(p)])) != 0 ? 1 : 0;
+        };
+        const int mask = readBit(atc1::ParamId::Env1Invert) | (readBit(atc1::ParamId::Env3Invert) << 1);
+        const int nextMask = std::clamp(mask + deltaSteps, 0, 3);
+        if (nextMask == mask) return;
+        uiSetParam(atc1::ParamId::Env1Invert, nextMask & 1);
+        uiSetParam(atc1::ParamId::Env3Invert, nextMask >> 1);
+        selectedSubPress_.store(nextMask, std::memory_order_relaxed);
+        activeEditParam_.store(
+            static_cast<int>((nextMask & 2) != 0 ? atc1::ParamId::Env3Invert : atc1::ParamId::Env1Invert),
+            std::memory_order_relaxed);
+        return;
+    }
+
     const auto pid = static_cast<atc1::ParamId>(
         std::clamp(activeEditParam_.load(std::memory_order_relaxed), 0, static_cast<int>(atc1::kParamCount) - 1));
     const auto& s = atc1::spec(pid);

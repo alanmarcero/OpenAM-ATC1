@@ -1349,6 +1349,27 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                 check(fresh.getUiSnapshot().selectedPad == atc1::PadExitBank && !fresh.getUiSnapshot().isEdited,
                       "Double-press SAVE saves to User Bank and returns to Patch Play Mode");
 
+                // The encoder steps the INVERT pad through OFF, UCF, En3 and F-3, and stops at F-3.
+                fresh.uiSetParam(atc1::ParamId::Env1Invert, 0);
+                fresh.uiSetParam(atc1::ParamId::Env3Invert, 0);
+                fresh.uiPressPad(atc1::PadInvert);
+                const auto invertMask = [&fresh] {
+                    const auto snap = fresh.getUiSnapshot();
+                    return (snap.paramValue(atc1::ParamId::Env1Invert) != 0 ? 1 : 0)
+                         | (snap.paramValue(atc1::ParamId::Env3Invert) != 0 ? 2 : 0);
+                };
+                fresh.uiStepEncoder(1);
+                const int invertUcf = invertMask();
+                fresh.uiStepEncoder(1);
+                const int invertEn3 = invertMask();
+                fresh.uiStepEncoder(1);
+                const int invertF3 = invertMask();
+                fresh.uiStepEncoder(1);
+                const int invertLast = invertMask();
+                std::printf("    INVERT mask after each encoder step: %d %d %d %d\n", invertUcf, invertEn3, invertF3, invertLast);
+                check(invertUcf == 1 && invertEn3 == 2 && invertF3 == 3 && invertLast == 3,
+                      "Encoder steps the INVERT pad through UCF, En3 and F-3");
+
                 // Remapped CC 1 does not double-route into Mod Wheel.
                 fresh.midiCc().assignCc("vcf_res", 1);
                 juce::MidiBuffer cc1Buf;
