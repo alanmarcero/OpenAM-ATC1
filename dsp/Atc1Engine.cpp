@@ -554,7 +554,7 @@ void Atc1Engine::loadPatch(const Patch& patch, bool resetEnvelopes) {
     }
 }
 
-// processMultiVoiceSample does not render the mono voice. Card 0 plays the mono release.
+// processMultiVoiceSample does not render the mono voice. Card 0 plays the mono release or the EXT IN GATE drone.
 void Atc1Engine::handMonoVoiceToCard0() {
     auto& v = polyVoices_[0];
     v.filters = filters_;
@@ -569,7 +569,7 @@ void Atc1Engine::handMonoVoiceToCard0() {
     v.env2Val = env2_.currentValue();
     v.env3Val = env3_.currentValue();
     v.env1Stage = env1_.isActive() ? ExpAdsr::Stage::Release : ExpAdsr::Stage::Idle;
-    v.env2Stage = ExpAdsr::Stage::Release;
+    v.env2Stage = env2_.isActive() ? ExpAdsr::Stage::Release : ExpAdsr::Stage::Idle;
     v.env3Stage = env3_.isActive() ? ExpAdsr::Stage::Release : ExpAdsr::Stage::Idle;
     v.targetPitch = targetPitch_;
     v.glideRampPitch = glideRampPitch_;
@@ -603,7 +603,7 @@ void Atc1Engine::setParam(ParamId id, int val) {
     if ((id == ParamId::UnisonOn || id == ParamId::UnisonPoly || id == ParamId::UnisonVoices) && clamped != prev) {
         if (id == ParamId::UnisonPoly) {
             if (clamped != 0 && params_[static_cast<size_t>(ParamId::UnisonOn)] == 0
-                && activeMultiVoices_ == 0 && env2_.isActive()) {
+                && activeMultiVoices_ == 0 && (env2_.isActive() || extThruSmooth_ > 1e-4)) {
                 handMonoVoiceToCard0();
             }
             // Poly off keeps the newest held note.
@@ -698,7 +698,8 @@ void Atc1Engine::setParam(ParamId id, int val) {
                 }
                 activeMultiVoices_ = std::max(activeMultiVoices_, n);
             }
-        } else if (prev == 0 && id == ParamId::UnisonOn && activeMultiVoices_ == 0 && env2_.isActive()) {
+        } else if (prev == 0 && id == ParamId::UnisonOn && activeMultiVoices_ == 0
+                   && (env2_.isActive() || extThruSmooth_ > 1e-4)) {
             handMonoVoiceToCard0();
         }
     }

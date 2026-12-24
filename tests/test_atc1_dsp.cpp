@@ -2100,6 +2100,52 @@ int main(int argc, char** argv) {
                 check(idleStep < 2.0f * steadyStep, "With EXT IN GATE on, the release after Unison off ends without a step");
             }
         }
+
+        // 9i. EXT IN GATE: Unison or Poly on keeps a gated drone without a step.
+        {
+            constexpr int kLen = 24000;
+            std::vector<float> extSine(kLen), droneL(kLen), droneR(kLen);
+            int s = 0;
+            while (s < kLen) {
+                extSine[size_t(s)] = 0.1f * std::sin(float(2.0 * kPi * 1000.0 * double(s) / 48000.0));
+                ++s;
+            }
+            auto checkDrone = [&](ParamId mode, int mix1, const char* label) {
+                Patch pz = makeInitPatch(0);
+                pz.set(ParamId::Osc1Tri, 1);
+                pz.set(ParamId::Osc1Saw, 0);
+                pz.set(ParamId::Osc1Pul, 0);
+                pz.set(ParamId::Mix1, mix1);
+                pz.set(ParamId::Mix2, 0);
+                pz.set(ParamId::NoiseLevel, 0);
+                pz.set(ParamId::VcfCutoff, 127);
+                pz.set(ParamId::VcfResonance, 0);
+                pz.set(ParamId::ExtInLevel, 100);
+                pz.set(ParamId::ExtInThru, 1);
+                pz.set(ParamId::UnisonVoices, 16);
+                Atc1Engine eng;
+                eng.prepare(48000.0);
+                eng.loadPatch(pz, true);
+                eng.processBlock(droneL.data(), droneR.data(), extSine.data(), kLen / 2, 1.0f);
+                eng.setParam(mode, 1);
+                eng.processBlock(droneL.data() + kLen / 2, droneR.data() + kLen / 2, extSine.data() + kLen / 2, kLen / 2, 1.0f);
+                float steadyStep = 0.0f;
+                float switchStep = 0.0f;
+                int i = kLen / 2 - 4800;
+                while (i < kLen / 2 + 480) {
+                    float& peak = (i < kLen / 2) ? steadyStep : switchStep;
+                    peak = std::max(peak, std::abs(droneL[size_t(i)] - droneL[size_t(i - 1)]));
+                    ++i;
+                }
+                std::printf("  EXT IN GATE drone, %s: max step %.5f (steady %.5f), 10 ms RMS %.4f -> %.4f\n",
+                            label, switchStep, steadyStep, rmsOf(droneL, size_t(kLen / 2 - 480), size_t(kLen / 2)),
+                            rmsOf(droneL, size_t(kLen / 2), size_t(kLen / 2 + 480)));
+                check(switchStep < 2.0f * steadyStep, "With EXT IN GATE on, Unison or Poly on keeps a drone without a step");
+            };
+            checkDrone(ParamId::UnisonOn, 0, "EXT IN only, Unison on");
+            checkDrone(ParamId::UnisonOn, 110, "oscillator and EXT IN, Unison on");
+            checkDrone(ParamId::UnisonPoly, 110, "oscillator and EXT IN, Poly on");
+        }
     }
 
     std::printf("test_atc1_dsp: %s (%d failures)\n", gFails == 0 ? "PASSED" : "FAILED", gFails);
