@@ -244,6 +244,12 @@ void runAllUiInvariants(const juce::File& tempStorage) {
     const auto& slots = deck.slots();
     const auto& cards = deck.cards();
 
+    // ATC1-c6: the patch browser tooltips show only through a TooltipWindow.
+    const auto& editorChildren = ed->getChildren();
+    check(std::any_of(editorChildren.begin(), editorChildren.end(),
+                      [](juce::Component* c) { return dynamic_cast<juce::TooltipWindow*>(c) != nullptr; }),
+          "The editor has a TooltipWindow for the patch browser tooltips");
+
     // -------------------------------------------------------------------------
     // 1. Geometry, Uniqueness, Zero-Overlap & Worst-Case Text-Fit
     // -------------------------------------------------------------------------
@@ -630,6 +636,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         const int padX = juce::roundToInt(panel.localPointToGlobal(panel.logicalToComponent(invBounds.getTopLeft())).x);
         std::printf("    INVERT pad menu x %d, pad x %d\n", menuX, padX);
         check(std::abs(menuX - padX) <= 2, "Pad menu with 2 functions opens at the pad");
+
 
         // Pre-seeded 35 native CCs check (1996 manual p. 16, including CC 74 X-Mod Amount).
         int seededCount = 0;

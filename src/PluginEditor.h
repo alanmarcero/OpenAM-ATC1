@@ -38,6 +38,7 @@ private:
 
     OpenAMAtc1Processor& processor_;
     atc1ui::Atc1Panel panel_;
+    juce::TooltipWindow tooltipWindow_{ this, 550 };
     bool applyingSize_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenAMAtc1Editor)
