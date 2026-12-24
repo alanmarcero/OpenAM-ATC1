@@ -407,6 +407,7 @@ private:
     void updateHeldMasks();
     void resetMultiVoices();
     void releaseAllMultiVoices();
+    void handMonoVoiceToCard0();
     void wakeCardPhases(PolyVoice& v) noexcept;
     void triggerStackCards(const int* cardIndices, int count, int midiNote, int velocity,
                            double startPitch, bool useGlide, uint32_t groupOrder);
