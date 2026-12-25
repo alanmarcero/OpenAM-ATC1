@@ -135,7 +135,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAMAtc1Processor::createP
                 [](float value, int) {
                     if (value <= 0.0005f) return juce::String("-inf dB");
                     const float db = 20.0f * std::log10(value);
-                    return juce::String(db, 1) + " dB";
+                    // Show -0.0 dB as 0.0 dB.
+                    return juce::String(std::abs(db) < 0.05f ? 0.0f : db, 1) + " dB";
+                }).withValueFromStringFunction(
+                [](const juce::String& text) {
+                    // "-inf dB" gives a gain of 0.
+                    return std::pow(10.0f, text.getFloatValue() / 20.0f);
                 });
             group->addChild(std::make_unique<juce::AudioParameterFloat>(
                 juce::ParameterID{ "master_gain", 1 },

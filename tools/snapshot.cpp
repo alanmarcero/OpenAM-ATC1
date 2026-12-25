@@ -267,6 +267,18 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         check(textMismatches == 0, "Every parameter reads back the value text a host shows");
     }
 
+    // ATC1-c9: the master output parses back its own dB text.
+    {
+        auto* gain = proc.apvts().getParameter("master_gain");
+        int gainMismatches = 0;
+        for (int i = 0; i <= 1500; ++i) {
+            const auto text = gain->getText(gain->convertTo0to1(static_cast<float>(i) * 0.001f), 64);
+            if (gain->getText(gain->getValueForText(text), 64) != text) ++gainMismatches;
+        }
+        std::printf("    Master output text round trip: %d of 1501 mismatches\n", gainMismatches);
+        check(gainMismatches == 0, "Master output reads back the dB text a host shows");
+    }
+
     // -------------------------------------------------------------------------
     // 1. Geometry, Uniqueness, Zero-Overlap & Worst-Case Text-Fit
     // -------------------------------------------------------------------------
