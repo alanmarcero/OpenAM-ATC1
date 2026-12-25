@@ -1,12 +1,12 @@
 # OpenAM-ATC1
 
-*Clean-room quad-filter analog synthesizer plugin inspired by the classic 2U ATC-1 hardware architecture.*
+*Clean-room quad-filter analog synthesizer plugin modeled on the classic 2U ATC-1 hardware architecture.*
 
 ![OpenAM-ATC1 Expanded View](docs/screenshots/preview.png)
 
 [Install plugins with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins at alanmarcero.com/plugins](https://alanmarcero.com/plugins)
 
-**OpenAM-ATC1** is a cross-platform JUCE 8 monophonic and 16-voice polyphonic/unison analog synthesizer plugin (**Windows VST3 + Standalone `.exe`**, **macOS Universal `arm64;x86_64` VST3 / AU / Standalone `.app`**, and **Linux VST3 / LV2 / Standalone**) inspired by the **Black Classic ATC-1 ("Tone Chameleon")**, complete with **all 4 switchable filter cartridges (`MINI`, `S.E.M.`, `303`, `2600`)**, **16-voice Mono/Poly Analog Unison** (`Analog 60%`, `Analog Full`, `Classic`), **5 bundled read-only banks (640 presets: all 512 `01.28.1998` factory presets plus 128 in `Alan M Bank A`)**, an integrated **49-key Keyboard & Pitch/Mod Wheel deck**, and a **collapsible 77-parameter Full Parameter Editor**.
+**OpenAM-ATC1** is a cross-platform JUCE 8 monophonic and 16-voice polyphonic/unison analog synthesizer plugin (**Windows VST3 + Standalone `.exe`**, **macOS Universal `arm64;x86_64` VST3 / AU / Standalone `.app`**, and **Linux VST3 / LV2 / Standalone**) modeled on the **Black Classic ATC-1 ("Tone Chameleon")**, complete with **all 4 switchable filter cartridges (`MINI`, `S.E.M.`, `303`, `2600`)**, **16-voice Mono/Poly Analog Unison** (`Analog 60%`, `Analog Full`, `Classic`), **5 bundled read-only banks (640 presets: all 512 `01.28.1998` factory presets plus 128 in `Alan M Bank A`)**, an integrated **49-key Keyboard & Pitch/Mod Wheel deck**, and a **collapsible 77-parameter Full Parameter Editor**.
 
 ---
 
