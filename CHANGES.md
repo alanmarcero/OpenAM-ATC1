@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.5] - 2026-12-24
+
+- Hovering a button in the patch browser shows its tooltip. The editor had no tooltip window, so the 18 browser tooltips never appeared.
+- In Patch Play Mode, a right-click or Alt-click on the PROGRAM encoder opens no menu. It opened the Lock Param, CC Assignment and Value menu of the last edited parameter, which is VCF Cutoff Freq after a fresh load.
+- Typing a shown value into a parameter in a host, such as ON, Key Sync or 90%, sets that value. A plain number parse set a different value for 499 of the 5706 shown values.
+- Typing a level in dB into Master Output in a host sets that level. The number was read as a linear gain, so 0 dB or any negative level muted the output.
+
 ## [0.1.4] - 2026-12-24
 
 - LFO waves read from the low 3 bits of patch bytes 4 and 8, so patches with extra bits set there play the stored wave.
