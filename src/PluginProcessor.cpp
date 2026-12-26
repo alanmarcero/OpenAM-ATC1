@@ -114,12 +114,31 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAMAtc1Processor::createP
                 }).withValueFromStringFunction(
                 [id = s.id](const juce::String& text) {
                     const auto& sp = atc1::spec(id);
+                    const auto trimmed = text.trim();
                     for (int v = sp.minVal; v <= sp.maxVal; ++v) {
-                        if (text.trim().equalsIgnoreCase(juce::String(atc1::formatOption(sp, v))))
+                        if (trimmed.equalsIgnoreCase(juce::String(atc1::formatOption(sp, v)))
+                            || trimmed.equalsIgnoreCase(juce::String(atc1::formatValue(sp, v))))
                             return v;
                     }
-                    // Other text parses as a raw number.
-                    return text.getIntValue();
+                    if (sp.fmt == atc1::ParamFormat::Env3Dest) {
+                        if (trimmed.equalsIgnoreCase("Main Pitch")) return 0;
+                        if (trimmed.equalsIgnoreCase("X-Mod Level")) return 5;
+                        if (trimmed.equalsIgnoreCase("Filter Res")) return 7;
+                    }
+                    if (sp.fmt == atc1::ParamFormat::ModDest && trimmed.equalsIgnoreCase("X-Mod Level")) {
+                        return 4;
+                    }
+                    if (sp.fmt == atc1::ParamFormat::PulseWidth) {
+                        const auto pctText = juce::String(std::clamp(trimmed.getIntValue(), 10, 90)) + "%";
+                        for (int v = sp.minVal; v <= sp.maxVal; ++v) {
+                            if (pctText == juce::String(atc1::formatOption(sp, v)))
+                                return v;
+                        }
+                    }
+                    if (sp.fmt == atc1::ParamFormat::Bipolar64) {
+                        return atc1::clampParam(sp, 64 + trimmed.getIntValue());
+                    }
+                    return atc1::clampParam(sp, trimmed.getIntValue());
                 });
             group->addChild(std::make_unique<juce::AudioParameterInt>(
                 juce::ParameterID{ s.apvtsId, 1 },
@@ -139,8 +158,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAMAtc1Processor::createP
                     return juce::String(std::abs(db) < 0.05f ? 0.0f : db, 1) + " dB";
                 }).withValueFromStringFunction(
                 [](const juce::String& text) {
-                    // "-inf dB" gives a gain of 0.
-                    return std::pow(10.0f, text.getFloatValue() / 20.0f);
+                    const auto t = text.trim();
+                    if (t.containsIgnoreCase("inf")) return 0.0f;
+                    return std::clamp(std::pow(10.0f, t.getFloatValue() / 20.0f), 0.0f, 1.5f);
                 });
             group->addChild(std::make_unique<juce::AudioParameterFloat>(
                 juce::ParameterID{ "master_gain", 1 },
@@ -784,11 +804,8 @@ void OpenAMAtc1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     bypassed_ = false;
     if (cmdDropped_.exchange(false, std::memory_order_acq_rel)) {
         engine_.panic();
-    }
-    const int curMidiCh = engine_.getParam(atc1::ParamId::MidiChannel);
-    if (curMidiCh != lastMidiChannel_) {
-        lastMidiChannel_ = curMidiCh;
-        engine_.allNotesOff();
+        heldNotesLo_.store(engine_.heldNotesMaskLo(), std::memory_order_relaxed);
+        heldNotesHi_.store(engine_.heldNotesMaskHi(), std::memory_order_relaxed);
     }
 
     const int numSamples = buffer.getNumSamples();
@@ -827,6 +844,16 @@ void OpenAMAtc1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
             lastAudioParams_ = pendingPatch_.params;
             hasPendingPatch_.store(false, std::memory_order_release);
         }
+    }
+
+    // Sync parameters before checking channel changes so held keys clear in the same block.
+    syncEffectiveParamsToEngine();
+    const int curMidiCh = engine_.getParam(atc1::ParamId::MidiChannel);
+    if (curMidiCh != lastMidiChannel_) {
+        lastMidiChannel_ = curMidiCh;
+        engine_.allNotesOff();
+        heldNotesLo_.store(engine_.heldNotesMaskLo(), std::memory_order_relaxed);
+        heldNotesHi_.store(engine_.heldNotesMaskHi(), std::memory_order_relaxed);
     }
 
     // Drain UI commands through the exact same handleMidiMessage path as host MIDI.

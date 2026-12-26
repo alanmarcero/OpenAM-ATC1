@@ -281,8 +281,8 @@ inline constexpr const char* kEnv3DestLed[14] = {
     "rES", "O1P", "O2P", "L1r", "L1d", "L2r", "L2d"
 };
 inline constexpr const char* kEnv3DestLong[14] = {
-    "Main Pitch", "OSC 1 Freq", "OSC 2 Freq", "OSC 1 Level",
-    "OSC 2 Level", "X-Mod Level", "Noise Level", "Filter Res",
+    "OSC 1+2 Pitch", "OSC 1 Freq", "OSC 2 Freq", "OSC 1 Level",
+    "OSC 2 Level", "X-Mod Amount", "Noise Level", "VCF Resonance",
     "OSC 1 PW", "OSC 2 PW", "LFO 1 Rate", "LFO 1 Depth",
     "LFO 2 Rate", "LFO 2 Depth"
 };
@@ -298,7 +298,7 @@ inline constexpr const char* kModDestLed[16] = {
 };
 inline constexpr const char* kModDestLong[16] = {
     "OSC 1 Freq", "OSC 2 Freq", "OSC 1 Level", "OSC 2 Level",
-    "X-Mod Level", "Noise Level", "VCF Cutoff", "VCF Resonance",
+    "X-Mod Amount", "Noise Level", "VCF Cutoff", "VCF Resonance",
     "OSC 1 PW", "OSC 2 PW", "LFO 1 Rate", "LFO 1 Depth",
     "LFO 2 Rate", "LFO 2 Depth", "ENV 1 Amount", "ENV 3 Amount"
 };

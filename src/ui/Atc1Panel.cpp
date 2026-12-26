@@ -735,11 +735,11 @@ void Atc1Panel::paintTopBar(juce::Graphics& g) const {
     g.drawText(snap_.patchName, patchBannerRect_.withTrimmedLeft(72.0f).withTrimmedRight(8.0f),
                juce::Justification::centredLeft, true);
 
-    // Action pills: BROWSER | IMPORT .SYX | SAVE .SYX | MIDI PANIC | EDITOR + vector chevron.
+    // Action pills: BROWSE | IMPORT | SAVE / SYX | MIDI PANIC | EDITOR + vector chevron.
     drawBarBtn(browseBtnRect_, "BROWSE", sectionColour(atc1::SectionId::Yellow),
                patchBrowser_ != nullptr && patchBrowser_->isVisible());
-    drawBarBtn(importBtnRect_, "IMPORT .SYX", sectionColour(atc1::SectionId::Blue), false);
-    drawBarBtn(saveBtnRect_, "SAVE .SYX", sectionColour(atc1::SectionId::SageGreen), false);
+    drawBarBtn(importBtnRect_, "IMPORT", sectionColour(atc1::SectionId::Blue), false);
+    drawBarBtn(saveBtnRect_, "SAVE / SYX", sectionColour(atc1::SectionId::SageGreen), false);
     drawBarBtn(panicBtnRect_, "MIDI PANIC", sectionColour(atc1::SectionId::CoralRed), false);
     drawBarBtn(editorToggleRect_, "", sectionColour(atc1::SectionId::Orange), expanded_);
     g.setColour(expanded_ ? juce::Colours::white : juce::Colour(kColInkLight));
@@ -1531,6 +1531,8 @@ void Atc1Panel::togglePatchBrowser() {
         suite::ToolbarTheme th;
         th.accent = sectionColour(atc1::SectionId::Orange);
         patchBrowser_->setTheme(th);
+        patchBrowser_->setImportBankCtaText("Import (.atc1/.syx/.zip)",
+                                            "Import native .atc1 presets, .syx/.mid SysEx dumps, or .zip archives");
         addChildComponent(*patchBrowser_);
     }
     const bool show = !patchBrowser_->isVisible();
@@ -1664,6 +1666,72 @@ int Atc1Panel::hitTestKeybed(juce::Point<float> logicalPt, int& outVelocity) con
     return -1;
 }
 
+juce::String Atc1Panel::tooltipForLogicalPoint(juce::Point<float> pt) const {
+    auto fmtParam = [&](atc1::ParamId pid) {
+        const auto& sp = atc1::spec(pid);
+        return juce::String(sp.fullName) + ": " + juce::String(atc1::formatOption(sp, snap_.paramValue(pid)));
+    };
+
+    if (pt.y < kTopBarH) {
+        if (bankBtnRect_.contains(pt)) return "Select Active Bank (" + formatTopBankLabel(snap_.activeBank) + ")";
+        if (prevBtnRect_.contains(pt)) return "Previous Patch (hold to repeat)";
+        if (patchBannerRect_.contains(pt)) return "Select Patch (" + snap_.patchName + ")";
+        if (nextBtnRect_.contains(pt)) return "Next Patch (hold to repeat)";
+        if (browseBtnRect_.contains(pt)) return "Open Patch & Bank Browser";
+        if (importBtnRect_.contains(pt)) return "Import Patches & Banks (.atc1, .syx, .mid, .zip)";
+        if (saveBtnRect_.contains(pt)) return "Save Native Preset (.atc1) or Export SysEx (.syx)";
+        if (panicBtnRect_.contains(pt)) return "MIDI Panic (All Notes & Sound Off)";
+        if (editorToggleRect_.contains(pt)) return expanded_ ? "Collapse Full Parameter Editor" : "Expand Full Parameter Editor";
+        if (masterGainRect_.contains(pt)) return "Master Output: " + processor_.midiCc().formattedValueText("master_gain");
+        if (meterRect_.contains(pt)) return "Stereo Output Peak Meter";
+        return {};
+    }
+
+    if (ledBezelRect_.contains(pt)) return "3-Digit 7-Segment Parameter & Patch Display";
+    if (encoderRect_.contains(pt)) {
+        return snap_.selectedPad == atc1::PadExitBank
+            ? juce::String("Data Encoder (Patch Play Mode: steps patches)")
+            : fmtParam(snap_.activeEditParam);
+    }
+    if (hoveredPad_ >= 0) {
+        if (hoveredPad_ == atc1::PadExitBank) return "Exit / Bank: Return to Patch Play Mode (hold + pad selects bank)";
+        if (hoveredPad_ == atc1::PadSave) return "Save: Hold to arm patch write; Shift+Click toggles Compare / MIDI Channel";
+        const int numSub = atc1::padSubPressCount(hoveredPad_);
+        juce::StringArray parts;
+        for (int sub = 0; sub < numSub; ++sub) {
+            const auto pid = atc1::padToParam(hoveredPad_, sub);
+            if (pid != atc1::ParamId::Count) parts.add(fmtParam(pid));
+        }
+        return numSub > 1 ? (parts.joinIntoString(" | ") + " (press to cycle)") : parts.joinIntoString(" | ");
+    }
+
+    if (medallionRect_.contains(pt)) return fmtParam(atc1::ParamId::CartridgeType) + " (click to cycle)";
+    if (hoveredCart_ >= 0) return "Filter Cartridge " + juce::String(hoveredCart_ + 1) + ": " + atc1::cartridgeLongLabel(hoveredCart_);
+    if (semModBarRect_.contains(pt)) return fmtParam(atc1::ParamId::SemFilterMode);
+    if (accent303BarRect_.contains(pt)) return fmtParam(atc1::ParamId::Accent303);
+    if (scopeRect_.contains(pt)) return "Post-Filter Waveform Oscilloscope";
+    if (hoveredUnisonCtrl_ == 0) return fmtParam(atc1::ParamId::UnisonOn);
+    if (hoveredUnisonCtrl_ == 1) return fmtParam(atc1::ParamId::UnisonPoly);
+    if (hoveredUnisonCtrl_ == 2) return fmtParam(atc1::ParamId::UnisonAnalog) + " (right-click for Body & Vintage)";
+    if (hoveredUnisonCtrl_ >= 3 && hoveredUnisonCtrl_ < 6) return fmtParam(kUnisonKnobParams[hoveredUnisonCtrl_ - 3]);
+
+    if (pitchWheelRect_.contains(pt)) return "Pitch Bend Wheel (spring-return vertical drag)";
+    if (modWheelRect_.contains(pt)) {
+        return "Modulation Wheel (CC 1): " + juce::String(juce::roundToInt(wheelVisualMod_ * 100.0f)) + "% (double-click to reset)";
+    }
+    if (keybedRect_.contains(pt)) return "49-Key Velocity-Sensitive Keyboard (C2-C6)";
+
+    if (!expanded_) return {};
+    if (hoveredBankPatch_) return "Select Bank & Patch";
+    if (hoveredEditorAction_ == 1) return "Initialize Patch";
+    if (hoveredEditorAction_ == 2) return "Randomize Unlocked Parameters";
+    if (hoveredEditorAction_ == 3) return "Transmit SysEx Patch Dump";
+    if (hoveredEditorSlot_ >= 0 && hoveredEditorSlot_ < static_cast<int>(editorDeck_.slots().size())) {
+        return fmtParam(editorDeck_.slots()[static_cast<size_t>(hoveredEditorSlot_)].id);
+    }
+    return {};
+}
+
 void Atc1Panel::mouseMove(const juce::MouseEvent& e) {
     const auto pt = toLogical(e.position);
 
@@ -1711,9 +1779,11 @@ void Atc1Panel::mouseMove(const juce::MouseEvent& e) {
         hoveredBankPatch_ = nextBp;
         repaint();
     }
+    setTooltip(tooltipForLogicalPoint(pt));
 }
 
 void Atc1Panel::mouseExit(const juce::MouseEvent&) {
+    setTooltip({});
     if (hoveredPad_ != -1 || hoveredCart_ != -1 || hoveredUnisonCtrl_ != -1
         || hoveredEditorSlot_ != -1 || hoveredEditorAction_ != 0 || hoveredBankPatch_) {
         hoveredPad_ = -1;

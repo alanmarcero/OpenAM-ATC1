@@ -130,6 +130,11 @@ int main() {
     check(formatLed3(ParamId::OctaveTranspose, 1) == "1", "OctaveTranspose +1 renders as '1' without '+'");
     check(padToParam(PadLfo1Targ, 1) == ParamId::Lfo1KeySync, "LFO 1 target 2nd press = Key Sync");
     check(padToParam(PadLfo2Targ, 1) == ParamId::Lfo2KeySync, "LFO 2 target 2nd press = Key Sync");
+    check(std::string(kEnv3DestLong[0]) == std::string(kLfoDestLong[0]), "Unified target name: OSC 1+2 Pitch");
+    check(std::string(kEnv3DestLong[5]) == std::string(kLfoDestLong[5])
+          && std::string(kModDestLong[4]) == std::string(kLfoDestLong[5]), "Unified target name: X-Mod Amount");
+    check(std::string(kEnv3DestLong[7]) == std::string(kLfoDestLong[8])
+          && std::string(kModDestLong[7]) == std::string(kLfoDestLong[8]), "Unified target name: VCF Resonance");
 
     std::printf("test_atc1_params: %s (%d failures, %zu params, %zu native CCs)\n",
                 gFails == 0 ? "PASSED" : "FAILED", gFails, params.size(), seenCcs.size());

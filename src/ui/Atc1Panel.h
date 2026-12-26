@@ -15,6 +15,7 @@
 namespace atc1ui {
 
 class Atc1Panel final : public juce::Component,
+                        public juce::SettableTooltipClient,
                         private juce::Timer {
 public:
     static constexpr float kLogicalW = 1440.0f;
@@ -137,6 +138,7 @@ private:
     void triggerExportBankDialog();
     bool snapshotsDiffer(const OpenAMAtc1Processor::UiSnapshot& a,
                          const OpenAMAtc1Processor::UiSnapshot& b) const;
+    juce::String tooltipForLogicalPoint(juce::Point<float> pt) const;
 
     int hitTestKeybed(juce::Point<float> logicalPt, int& outVelocity) const;
 

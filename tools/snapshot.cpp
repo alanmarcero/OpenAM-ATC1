@@ -279,6 +279,57 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         check(gainMismatches == 0, "Master output reads back the dB text a host shows");
     }
 
+    // ATC1-c10 / ATC1-c11 / MidiChannel held-notes regression checks.
+    {
+        auto& cc = proc.midiCc();
+        check(cc.formattedValueText("master_gain").endsWith("dB"), "Enter Value prefills formatted dB text for master_gain");
+        check(cc.applyTextValue("master_gain", "0") && std::abs(proc.getUiSnapshot().masterGain - 1.0f) < 0.005f,
+              "Entering '0' for master_gain sets 0.0 dB unity (1.0), not mute");
+        check(cc.applyTextValue("master_gain", "-0.9 dB") && std::abs(proc.getUiSnapshot().masterGain - 0.90f) < 0.01f,
+              "master_gain restores -0.9 dB cleanly");
+        check(cc.applyTextValue("osc2_fine", "10") && proc.getUiSnapshot().paramValue(atc1::ParamId::Osc2Fine) == 74,
+              "Entering '10' for osc2_fine sets +10 (raw 74)");
+        check(cc.applyTextValue("osc2_fine", "0") && proc.getUiSnapshot().paramValue(atc1::ParamId::Osc2Fine) == 64,
+              "Entering '0' for osc2_fine sets center 0 (raw 64)");
+        check(cc.applyTextValue("osc1_pw", "50") && proc.getUiSnapshot().paramValue(atc1::ParamId::Osc1Pw) == 60,
+              "Entering '50' for osc1_pw sets 50% square (raw 60)");
+
+        juce::PopupMenu fineMenu;
+        std::vector<float> fineVals;
+        cc.addValueMenuItems(fineMenu, "osc2_fine", fineVals);
+        const auto* fineParam = proc.apvts().getParameter("osc2_fine");
+        const bool hasZeroStop = fineParam != nullptr && std::any_of(fineVals.begin(), fineVals.end(),
+            [fineParam](float n) { return fineParam->getText(n, 32) == "0"; });
+        check(hasZeroStop, "Bipolar osc2_fine Value submenu includes exact '0' center preset");
+
+        // Front-panel hover tooltips on painted controls (ATC1-c10).
+        const auto hoverPad = panel.logicalToComponent(panel.padBounds(atc1::PadVcfFreq).getCentre());
+        panel.mouseMove(makeMouseEvent(panel, hoverPad, juce::ModifierKeys()));
+        check(panel.getTooltip().contains("VCF Cutoff"), "Front-panel membrane pad exposes hover tooltip");
+        const auto hoverCart = panel.logicalToComponent(panel.cartridgeSlotBounds(1).getCentre());
+        panel.mouseMove(makeMouseEvent(panel, hoverCart, juce::ModifierKeys()));
+        check(panel.getTooltip().contains("Cartridge"), "Front-panel cartridge slot exposes hover tooltip");
+        const auto hoverWheel = panel.logicalToComponent(panel.modWheelBounds().getCentre());
+        panel.mouseMove(makeMouseEvent(panel, hoverWheel, juce::ModifierKeys()));
+        check(panel.getTooltip().contains("Modulation Wheel"), "Front-panel Mod Wheel exposes hover tooltip");
+        panel.mouseExit(makeMouseEvent(panel, { -5.0f, -5.0f }, juce::ModifierKeys()));
+        check(panel.getTooltip().isEmpty(), "mouseExit clears front-panel tooltip");
+
+        // MidiChannel change clears heldNotesLo_/heldNotesHi_ in the same audio block.
+        proc.uiSetParam(atc1::ParamId::MidiChannel, 1);
+        pumpAudio(proc, 1, 256);
+        juce::MidiBuffer holdCh1;
+        holdCh1.addEvent(juce::MidiMessage::noteOn(1, 60, juce::uint8(100)), 0);
+        pumpAudio(proc, 1, 256, &holdCh1);
+        check(isBitSet(60, proc.heldNotesLo(), proc.heldNotesHi()), "Ch 1 note 60 lit before MidiChannel change");
+        proc.uiSetParam(atc1::ParamId::MidiChannel, 2);
+        pumpAudio(proc, 1, 256);
+        check(proc.heldNotesLo() == 0 && proc.heldNotesHi() == 0,
+              "Changing MidiChannel clears heldNotes UI bitmask immediately");
+        proc.uiSetParam(atc1::ParamId::MidiChannel, 1);
+        pumpAudio(proc, 1, 256);
+    }
+
     // -------------------------------------------------------------------------
     // 1. Geometry, Uniqueness, Zero-Overlap & Worst-Case Text-Fit
     // -------------------------------------------------------------------------
