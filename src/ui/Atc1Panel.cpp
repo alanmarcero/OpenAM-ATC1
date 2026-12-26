@@ -1589,8 +1589,9 @@ void Atc1Panel::setPatchBrowserVisible(bool show) {
 void Atc1Panel::triggerSaveNativeDialog() {
     const auto dir = processor_.getStorageFolder();
     dir.createDirectory();
-    const auto suggested = dir.getChildFile(
-        juce::File::createLegalFileName(snap_.patchName.isEmpty() ? "User_Patch" : snap_.patchName) + ".atc1");
+    auto stem = juce::File::createLegalFileName(snap_.patchName.trim()).trimCharactersAtStart(" .").trimCharactersAtEnd(" .");
+    if (stem.isEmpty()) stem = "User_Patch";
+    const auto suggested = dir.getChildFile(stem.substring(0, 64) + ".atc1");
 
     auto* fc = new juce::FileChooser("Save Native OpenAM-ATC1 Preset (.atc1)", suggested,
                                      "*.atc1", true, false, &pfio::window(*this));
@@ -1615,8 +1616,9 @@ void Atc1Panel::triggerSaveNativeDialog() {
 void Atc1Panel::triggerExportDialog() {
     const auto dir = processor_.getStorageFolder();
     dir.createDirectory();
-    const auto suggested = dir.getChildFile(
-        juce::File::createLegalFileName(snap_.patchName.isEmpty() ? "ATC1_Patch" : snap_.patchName) + ".syx");
+    auto stem = juce::File::createLegalFileName(snap_.patchName.trim()).trimCharactersAtStart(" .").trimCharactersAtEnd(" .");
+    if (stem.isEmpty()) stem = "ATC1_Patch";
+    const auto suggested = dir.getChildFile(stem.substring(0, 64) + ".syx");
 
     auto* fc = new juce::FileChooser(
         kTrademarkFree ? "Export OpenAM-ATC1 Single Patch (.syx)"
@@ -2613,6 +2615,10 @@ void Atc1Panel::focusLost(FocusChangeType) {
 bool Atc1Panel::keyPressed(const juce::KeyPress& key) {
     if (key == juce::KeyPress::escapeKey) {
         if (isPatchBrowserVisible()) {
+            if (patchBrowser_ != nullptr && patchBrowser_->searchText().isNotEmpty()) {
+                patchBrowser_->setSearchText({});
+                return true;
+            }
             setPatchBrowserVisible(false);
             return true;
         }

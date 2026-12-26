@@ -44,6 +44,7 @@ public:
     void setPatchBrowserVisible(bool show);
     bool isPatchBrowserVisible() const noexcept;
     void triggerBrowserAutoAuditionForTesting();
+    suite::PatchBrowserComponent* patchBrowserForTesting() noexcept { return patchBrowser_.get(); }
 
     // Geometry inspection helpers for headless verification tests.
     const Atc1EditorDeck& editorDeck() const { return editorDeck_; }

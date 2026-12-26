@@ -374,6 +374,127 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         panel.mouseUp(makeMouseEvent(panel, { pwC.x, pwC.y - 55.0f }, juce::ModifierKeys::leftButtonModifier, 1, pwC));
         pumpAudio(proc, 2, 256);
         check(std::abs(proc.pitchBendNow()) < 1e-4f, "Left-button mouseUp snaps PitchWheel cleanly back to center 8192");
+
+        // Wave 3a: Exhaustive all-parameter getValueForText(getText(norm)) + bare unitless user input ("0", "-6", "+12", "50", "C")
+        int quantRoundTripFails = 0;
+        for (auto* p : proc.getParameters()) {
+            auto* rp = dynamic_cast<juce::RangedAudioParameter*>(p);
+            if (rp == nullptr) continue;
+            const float norms[5] = { 0.0f, rp->getDefaultValue(), 0.5f, std::clamp(rp->getValueForText("0"), 0.0f, 1.0f), 1.0f };
+            const auto range = rp->getNormalisableRange();
+            // PulseWidth maps 128 raw steps onto 81 integer % strings (10%..90%), so 1% display step spans up to 2 raw steps.
+            const float maxRawDelta = (rp->paramID == "osc1_pw" || rp->paramID == "osc2_pw") ? 2.0f
+                : (dynamic_cast<juce::AudioParameterInt*>(p) != nullptr ? 1.0f : 0.025f * (range.end - range.start));
+            for (float n : norms) {
+                const auto txt = rp->getText(n, 64);
+                const float parsedNorm = std::clamp(rp->getValueForText(txt), 0.0f, 1.0f);
+                const float origRaw = rp->convertFrom0to1(n);
+                const float backRaw = rp->convertFrom0to1(parsedNorm);
+                if (rp->getText(parsedNorm, 64) != txt && std::abs(backRaw - origRaw) > maxRawDelta + 1e-3f) {
+                    ++quantRoundTripFails;
+                }
+            }
+        }
+        check(quantRoundTripFails == 0, "All 78 parameters round-trip min/default/mid/zero/max within 1 quantized display step");
+
+        check(cc.applyTextValue("master_gain", "-6") && std::abs(proc.getUiSnapshot().masterGain - std::pow(10.0f, -6.0f / 20.0f)) < 0.01f,
+              "Bare '-6' sets master_gain to -6.0 dB");
+        check(cc.applyTextValue("master_gain", "C") && std::abs(proc.getUiSnapshot().masterGain - 1.0f) < 0.005f,
+              "Bare 'C' sets master_gain to 0.0 dB unity");
+        check(cc.applyTextValue("osc2_fine", "-6") && proc.getUiSnapshot().paramValue(atc1::ParamId::Osc2Fine) == 58,
+              "Bare '-6' sets bipolar osc2_fine to -6 (raw 58)");
+        check(cc.applyTextValue("osc2_fine", "+12") && proc.getUiSnapshot().paramValue(atc1::ParamId::Osc2Fine) == 76,
+              "Bare '+12' sets bipolar osc2_fine to +12 (raw 76)");
+        check(cc.applyTextValue("osc2_fine", "C") && proc.getUiSnapshot().paramValue(atc1::ParamId::Osc2Fine) == 64,
+              "Bare 'C' sets bipolar osc2_fine to center 0 (raw 64)");
+        check(cc.applyTextValue("mw_depth", "-6") && proc.getUiSnapshot().paramValue(atc1::ParamId::ModWheelDepth) == -6,
+              "Bare '-6' sets bipolar mw_depth to -6");
+        check(cc.applyTextValue("mw_depth", "+12") && proc.getUiSnapshot().paramValue(atc1::ParamId::ModWheelDepth) == 12,
+              "Bare '+12' sets bipolar mw_depth to +12");
+        check(cc.applyTextValue("mw_depth", "C") && proc.getUiSnapshot().paramValue(atc1::ParamId::ModWheelDepth) == 0,
+              "Bare 'C' sets bipolar mw_depth to center 0");
+        check(cc.applyTextValue("master_tune", "C") && proc.getUiSnapshot().paramValue(atc1::ParamId::MasterTune) == 0,
+              "Bare 'C' sets master_tune to 0 cents");
+        check(cc.applyTextValue("osc1_pw", "C") && proc.getUiSnapshot().paramValue(atc1::ParamId::Osc1Pw) == 60,
+              "Bare 'C' sets osc1_pw to 50% square (raw 60)");
+        cc.resetParamToDefault("master_gain");
+
+        // Wave 3b: Reset to Default clears active MIDI CC override EVEN WHEN APVTS parameter is ALREADY at default!
+        {
+            const int defCut = atc1::spec(atc1::ParamId::VcfCutoff).defaultVal;
+            proc.uiSetParam(atc1::ParamId::VcfCutoff, defCut);
+            pumpAudio(proc, 1, 256);
+            check(proc.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == defCut,
+                  "APVTS vcf_cutoff starts at default value before CC override");
+            juce::MidiBuffer ccOv;
+            ccOv.addEvent(juce::MidiMessage::controllerEvent(1, 105, 17), 0);
+            pumpAudio(proc, 1, 256, &ccOv);
+            check(proc.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == 17,
+                  "CC 105 overrides vcf_cutoff to 17 while APVTS remains at default");
+            check(cc.resetParamToDefault("vcf_cutoff"), "resetParamToDefault('vcf_cutoff') succeeds");
+            pumpAudio(proc, 1, 256);
+            check(proc.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == defCut,
+                  "Reset to Default clears active MIDI CC override even when APVTS was already at default");
+        }
+
+        // Wave 3c: Adversarial patch names ("   ", 64-char, punctuation-only) & Patch Browser 0-results + Esc clear
+        {
+            check(proc.saveCurrentToUserBank("   "), "Whitespace-only patch name saves cleanly with fallback");
+            const juce::String long64("Lead_Bass_Arp_Pad_1234567890_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_EXTRA");
+            check(proc.saveCurrentToUserBank(long64), "64+ char patch name saves cleanly");
+            check(proc.saveCurrentToUserBank("Lead / Bass : * ? \"A>B\""), "Punctuation-heavy patch name saves cleanly");
+            check(proc.saveCurrentToUserBank(": * ? / \\ \" < > | ..."), "All-illegal-chars patch name saves cleanly via fallback stem");
+
+            panel.setPatchBrowserVisible(true);
+            auto* browser = panel.patchBrowserForTesting();
+            check(browser != nullptr, "PatchBrowser instance available");
+            if (browser != nullptr) {
+                const size_t fullCount = browser->filteredPatches().size();
+                check(fullCount > 0, "PatchBrowser initially shows patches");
+                browser->setSearchText("zzzz_nonexistent_patch_query_9999");
+                check(browser->filteredPatches().empty(), "Unmatched search query yields 0 results cleanly");
+                (void)renderPanelImage(*ed, 1440, 1184, 1.0f); // Exercises 0-results paintOverChildren hint
+                panel.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+                check(panel.isPatchBrowserVisible() && browser->searchText().isEmpty()
+                      && browser->filteredPatches().size() == fullCount,
+                      "First Escape clears non-empty search query and restores full patch list");
+                panel.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+                check(!panel.isPatchBrowserVisible(),
+                      "Second Escape with empty search query closes Patch Browser");
+            }
+            tempStorage.deleteRecursively();
+            tempStorage.createDirectory();
+            proc.reloadUserBank();
+        }
+
+        // Wave 3d: Rapid resize + Deck 4 expand/collapse + 4 cartridges + Browser toggle + concurrent audio/MIDI CC stress
+        {
+            const float scales[5] = { 0.5f, 0.75f, 1.0f, 1.5f, 2.0f };
+            for (int iter = 0; iter < 10; ++iter) {
+                const bool exp = (iter % 2) == 0;
+                panel.setExpanded(exp, false);
+                const float sc = scales[static_cast<size_t>(iter % 5)];
+                const int w = juce::roundToInt(1440.0f * sc);
+                const int h = juce::roundToInt((exp ? 1184.0f : 684.0f) * sc);
+                ed->setBounds(0, 0, w, h);
+                panel.setBounds(0, 0, w, h);
+                proc.uiSetParam(atc1::ParamId::CartridgeType, iter % 4);
+                panel.setPatchBrowserVisible((iter % 3) == 1);
+                juce::MidiBuffer stressMidi;
+                stressMidi.addEvent(juce::MidiMessage::noteOn(1, 48 + (iter % 12), juce::uint8(96)), 0);
+                stressMidi.addEvent(juce::MidiMessage::controllerEvent(1, 105, (iter * 19) & 127), 32);
+                stressMidi.addEvent(juce::MidiMessage::noteOff(1, 48 + (iter % 12)), 192);
+                pumpAudio(proc, 1, 256, &stressMidi);
+                panel.refreshSnapshot();
+            }
+            panel.setPatchBrowserVisible(false);
+            panel.setExpanded(true, false);
+            ed->setBounds(0, 0, 1440, 1184);
+            panel.setBounds(0, 0, 1440, 1184);
+            proc.uiSelectProgram(0, 0);
+            proc.uiPanic();
+            pumpAudio(proc, 2, 256);
+        }
     }
 
     // -------------------------------------------------------------------------

@@ -208,5 +208,10 @@ if(OPENAMATC1_BUILD_PLUGIN)
         if(MSVC)
             target_link_options(OpenAMATC1Shot PRIVATE /STACK:16777216)
         endif()
+        if(OPENAMATC1_BUILD_TESTS)
+            add_test(NAME test_atc1_ui_shot
+                     COMMAND OpenAMATC1Shot --test-ui
+                     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+        endif()
     endif()
 endif()

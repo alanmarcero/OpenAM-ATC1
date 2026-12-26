@@ -128,7 +128,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAMAtc1Processor::createP
                     if (sp.fmt == atc1::ParamFormat::ModDest && trimmed.equalsIgnoreCase("X-Mod Level")) {
                         return 4;
                     }
+                    const bool isCenterAlias = trimmed.equalsIgnoreCase("c") || trimmed.equalsIgnoreCase("center");
                     if (sp.fmt == atc1::ParamFormat::PulseWidth) {
+                        if (isCenterAlias) return 60;
                         const auto pctText = juce::String(std::clamp(trimmed.getIntValue(), 10, 90)) + "%";
                         for (int v = sp.minVal; v <= sp.maxVal; ++v) {
                             if (pctText == juce::String(atc1::formatOption(sp, v)))
@@ -136,7 +138,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAMAtc1Processor::createP
                         }
                     }
                     if (sp.fmt == atc1::ParamFormat::Bipolar64) {
+                        if (isCenterAlias) return 64;
                         return atc1::clampParam(sp, 64 + trimmed.getIntValue());
+                    }
+                    if (isCenterAlias && sp.bipolar) {
+                        return atc1::clampParam(sp, 0);
                     }
                     return atc1::clampParam(sp, trimmed.getIntValue());
                 });
@@ -160,6 +166,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAMAtc1Processor::createP
                 [](const juce::String& text) {
                     const auto t = text.trim();
                     if (t.containsIgnoreCase("inf")) return 0.0f;
+                    if (t.equalsIgnoreCase("c") || t.equalsIgnoreCase("center")) return 1.0f;
                     return std::clamp(std::pow(10.0f, t.getFloatValue() / 20.0f), 0.0f, 1.5f);
                 });
             group->addChild(std::make_unique<juce::AudioParameterFloat>(
@@ -1882,7 +1889,8 @@ bool OpenAMAtc1Processor::saveNativePresetFile(const juce::File& file, const juc
     tree.setProperty("version", 1, nullptr);
     {
         const juce::ScopedLock sl(bankMutex_);
-        const auto nm = nameOverride.trim().isNotEmpty() ? nameOverride.trim() : currentPatchName_;
+        const auto trimmed = nameOverride.trim().substring(0, 64);
+        const auto nm = trimmed.isNotEmpty() ? trimmed : (currentPatchName_.trim().isNotEmpty() ? currentPatchName_.trim() : juce::String("User Patch"));
         tree.setProperty("name", nm, nullptr);
         const juce::MemoryBlock rawMb(currentPatch_.raw.data(), currentPatch_.raw.size());
         tree.setProperty("raw64", rawMb.toBase64Encoding(), nullptr);
@@ -1899,9 +1907,17 @@ bool OpenAMAtc1Processor::saveNativePresetFile(const juce::File& file, const juc
 bool OpenAMAtc1Processor::saveCurrentToUserBank(const juce::String& name) {
     const auto dir = getStorageFolder();
     dir.createDirectory();
-    const auto safeName = juce::File::createLegalFileName(name.trim().isEmpty() ? "User Patch" : name.trim());
+    const auto trimmed = name.trim().substring(0, 64);
+    const auto displayName = trimmed.isEmpty() ? juce::String("User Patch") : trimmed;
+    auto safeName = juce::File::createLegalFileName(displayName).trimCharactersAtStart(" .").trimCharactersAtEnd(" .");
+    if (safeName.length() > 64) {
+        safeName = safeName.substring(0, 64).trimCharactersAtEnd(" .");
+    }
+    if (safeName.isEmpty()) {
+        safeName = "User_Patch";
+    }
     const auto target = dir.getNonexistentChildFile(safeName, ".atc1", true);
-    if (!saveNativePresetFile(target, name)) return false;
+    if (!saveNativePresetFile(target, displayName)) return false;
     {
         const juce::ScopedLock sl(bankMutex_);
         editBaseParams_ = currentPatch_.params;
