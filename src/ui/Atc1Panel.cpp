@@ -1478,25 +1478,56 @@ void Atc1Panel::openSaveExportMenu() {
         });
 }
 
+void Atc1Panel::stopBrowserAudition() {
+    ++auditionGen_;
+    if (auditionActive_) {
+        auditionActive_ = false;
+        processor_.uiNoteOff(60);
+    }
+}
+
+bool Atc1Panel::isPatchBrowserVisible() const noexcept {
+    return patchBrowser_ != nullptr && patchBrowser_->isVisible();
+}
+
+bool Atc1Panel::isTextEntryActive() const noexcept {
+    if (dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr) {
+        return true;
+    }
+    if (juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0) {
+        return true;
+    }
+    return isPatchBrowserVisible();
+}
+
+void Atc1Panel::triggerBrowserAutoAuditionForTesting() {
+    stopBrowserAudition();
+    const uint64_t gen = auditionGen_;
+    auditionActive_ = true;
+    processor_.uiNoteOn(60, 100);
+    juce::Timer::callAfterDelay(260, [safe = juce::Component::SafePointer<Atc1Panel>(this), gen]() {
+        if (safe == nullptr || safe->auditionGen_ != gen) return;
+        safe->auditionActive_ = false;
+        safe->processor_.uiNoteOff(60);
+    });
+}
+
 void Atc1Panel::togglePatchBrowser() {
+    setPatchBrowserVisible(!isPatchBrowserVisible());
+}
+
+void Atc1Panel::setPatchBrowserVisible(bool show) {
+    if (!show && patchBrowser_ == nullptr) {
+        return;
+    }
     if (patchBrowser_ == nullptr) {
         suite::PatchBrowserComponent::Callbacks cb;
         cb.onLoadPatch = [this](const suite::PatchRecord& r) {
             processor_.loadPatchRecord(r);
             refreshSnapshot();
         };
-        cb.onAutoAudition = [this]() {
-            const uint64_t gen = ++auditionGen_;
-            processor_.uiNoteOn(60, 100);
-            juce::Timer::callAfterDelay(260, [safe = juce::Component::SafePointer<Atc1Panel>(this), gen]() {
-                if (safe == nullptr || safe->auditionGen_ != gen) return;
-                safe->processor_.uiNoteOff(60);
-            });
-        };
-        cb.onStopAudition = [this]() {
-            ++auditionGen_;
-            processor_.uiPanic();
-        };
+        cb.onAutoAudition = [this]() { triggerBrowserAutoAuditionForTesting(); };
+        cb.onStopAudition = [this]() { stopBrowserAudition(); };
         cb.onSavePatch = [this](const juce::String& name, const juce::String&) {
             processor_.saveCurrentToUserBank(name);
             if (patchBrowser_ != nullptr) patchBrowser_->reload();
@@ -1525,7 +1556,10 @@ void Atc1Panel::togglePatchBrowser() {
             processor_.reloadUserBank();
             refreshSnapshot();
         };
-        cb.onClose = [this]() { repaint(); };
+        cb.onClose = [this]() {
+            stopBrowserAudition();
+            repaint();
+        };
 
         patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(processor_.patchManager(), std::move(cb));
         suite::ToolbarTheme th;
@@ -1535,7 +1569,9 @@ void Atc1Panel::togglePatchBrowser() {
                                             "Import native .atc1 presets, .syx/.mid SysEx dumps, or .zip archives");
         addChildComponent(*patchBrowser_);
     }
-    const bool show = !patchBrowser_->isVisible();
+    if (!show) {
+        stopBrowserAudition();
+    }
     if (show) {
         processor_.rebuildPatchManagerBanks();
         patchBrowser_->reload();
@@ -2301,8 +2337,8 @@ void Atc1Panel::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void Atc1Panel::mouseUp(const juce::MouseEvent& e) {
-    // Releasing secondary/right-click must not cancel an active left-button keybed drag.
-    if (e.mods.isPopupMenu() && dragMode_ == DragMode::Keybed) {
+    // Releasing secondary/right-click must not cancel an active left-button drag.
+    if (dragMode_ != DragMode::None && e.mods.isRightButtonDown() && !e.mods.isLeftButtonDown()) {
         return;
     }
 
@@ -2527,6 +2563,7 @@ void Atc1Panel::syncQwertyKeys(const std::function<bool(int)>& isKeyDown, juce::
 }
 
 void Atc1Panel::releaseAllPerformanceInputs() {
+    stopBrowserAudition();
     for (size_t i = 0; i < kQwertyCount; ++i) {
         if (qwertyHeld_[i]) {
             qwertyHeld_[i] = false;
@@ -2539,10 +2576,12 @@ void Atc1Panel::releaseAllPerformanceInputs() {
         activeMouseKey_ = -1;
     }
 
-    if (dragMode_ == DragMode::PitchWheel) {
+    if (dragMode_ == DragMode::PitchWheel || wheelVisualPitch_ != 0.0f) {
         wheelVisualPitch_ = 0.0f;
         processor_.uiSetPitchWheel14(8192);
-        dragMode_ = DragMode::None;
+        if (dragMode_ == DragMode::PitchWheel) {
+            dragMode_ = DragMode::None;
+        }
     }
 
     if (dragMode_ == DragMode::PadHoldExit) {
@@ -2573,10 +2612,18 @@ void Atc1Panel::focusLost(FocusChangeType) {
 
 bool Atc1Panel::keyPressed(const juce::KeyPress& key) {
     if (key == juce::KeyPress::escapeKey) {
+        if (isPatchBrowserVisible()) {
+            setPatchBrowserVisible(false);
+            return true;
+        }
         releaseAllPerformanceInputs();
         processor_.uiPanic();
         repaint();
         return true;
+    }
+    if (isTextEntryActive()) {
+        syncQwertyKeys([](int) { return false; }, key.getModifiers());
+        return false;
     }
     syncQwertyKeys(
         [](int code) { return juce::KeyPress::isKeyCurrentlyDown(code); },
@@ -2585,6 +2632,10 @@ bool Atc1Panel::keyPressed(const juce::KeyPress& key) {
 }
 
 bool Atc1Panel::keyStateChanged(bool) {
+    if (isTextEntryActive()) {
+        syncQwertyKeys([](int) { return false; }, juce::ModifierKeys::getCurrentModifiers());
+        return false;
+    }
     syncQwertyKeys(
         [](int code) { return juce::KeyPress::isKeyCurrentlyDown(code); },
         juce::ModifierKeys::getCurrentModifiers());

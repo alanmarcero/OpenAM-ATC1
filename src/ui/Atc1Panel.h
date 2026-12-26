@@ -38,9 +38,12 @@ public:
     void setDeterministicSnapshotMode(bool enabled) { deterministicSnapshot_ = enabled; }
     void refreshSnapshot(bool forceRepaint = true);
 
-    // Performance safety & testable QWERTY seam.
+    // Performance safety & testable QWERTY / Patch Browser seams.
     void syncQwertyKeys(const std::function<bool(int)>& isKeyDown, juce::ModifierKeys mods);
     void releaseAllPerformanceInputs();
+    void setPatchBrowserVisible(bool show);
+    bool isPatchBrowserVisible() const noexcept;
+    void triggerBrowserAutoAuditionForTesting();
 
     // Geometry inspection helpers for headless verification tests.
     const Atc1EditorDeck& editorDeck() const { return editorDeck_; }
@@ -132,6 +135,8 @@ private:
     void openPatchMenu(juce::Rectangle<float> logicalAnchor);
     void openSaveExportMenu();
     void togglePatchBrowser();
+    void stopBrowserAudition();
+    bool isTextEntryActive() const noexcept;
     void triggerSaveNativeDialog();
     void triggerImportDialog();
     void triggerExportDialog();
@@ -224,6 +229,7 @@ private:
     juce::RangedAudioParameter* activeGestureParam_ = nullptr;
     std::unique_ptr<suite::PatchBrowserComponent> patchBrowser_;
     uint64_t auditionGen_ = 0;
+    bool auditionActive_ = false;
 
     // Clean 25-key 1:1 QWERTY state (C3..C5, MIDI 48..72, excluding ',').
     static constexpr size_t kQwertyCount = 25;

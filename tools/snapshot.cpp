@@ -328,6 +328,52 @@ void runAllUiInvariants(const juce::File& tempStorage) {
               "Changing MidiChannel clears heldNotes UI bitmask immediately");
         proc.uiSetParam(atc1::ParamId::MidiChannel, 1);
         pumpAudio(proc, 1, 256);
+
+        // Wave 2: Patch Browser open blocks QWERTY note-play, Escape closes browser cleanly,
+        // and closing browser or destroying editor mid-audition releases Note 60 immediately.
+        panel.setPatchBrowserVisible(true);
+        check(panel.isPatchBrowserVisible(), "Patch Browser opens cleanly");
+        panel.keyPressed(juce::KeyPress('Q'));
+        panel.keyStateChanged(true);
+        pumpAudio(proc, 2, 256);
+        check(proc.heldNotesLo() == 0 && proc.heldNotesHi() == 0,
+              "Typing while Patch Browser is visible plays zero QWERTY notes");
+
+        panel.triggerBrowserAutoAuditionForTesting();
+        pumpAudio(proc, 2, 256);
+        check(isBitSet(60, proc.heldNotesLo(), proc.heldNotesHi()),
+              "Browser auto-audition triggers Note 60");
+        panel.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+        pumpAudio(proc, 2, 256);
+        check(!panel.isPatchBrowserVisible() && proc.heldNotesLo() == 0 && proc.heldNotesHi() == 0,
+              "Escape closes Patch Browser and stops in-flight Note 60 audition cleanly");
+
+        {
+            auto tmpEd = std::make_unique<OpenAMAtc1Editor>(proc);
+            tmpEd->setBounds(0, 0, 1440, 1184);
+            tmpEd->panel().setPatchBrowserVisible(true);
+            tmpEd->panel().triggerBrowserAutoAuditionForTesting();
+            pumpAudio(proc, 2, 256);
+            check(isBitSet(60, proc.heldNotesLo(), proc.heldNotesHi()),
+                  "Temp editor browser auto-audition triggers Note 60");
+            tmpEd.reset();
+            pumpAudio(proc, 2, 256);
+            check(proc.heldNotesLo() == 0 && proc.heldNotesHi() == 0,
+                  "Destroying editor mid-audition releases Note 60 without stranding held voice");
+        }
+
+        // Secondary right-button mouseUp during active PitchWheel drag preserves bend; real-OS left mouseUp snaps to 8192.
+        const auto pwC = panel.logicalToComponent(panel.pitchWheelBounds().getCentre());
+        panel.mouseDown(makeMouseEvent(panel, pwC, juce::ModifierKeys::leftButtonModifier));
+        panel.mouseDrag(makeMouseEvent(panel, { pwC.x, pwC.y - 55.0f }, juce::ModifierKeys::leftButtonModifier, 1, pwC));
+        pumpAudio(proc, 2, 256);
+        check(proc.pitchBendNow() > 0.4f, "PitchWheel drag bends pitch upward");
+        panel.mouseUp(makeMouseEvent(panel, { pwC.x, pwC.y - 55.0f }, juce::ModifierKeys::rightButtonModifier, 1, pwC));
+        pumpAudio(proc, 2, 256);
+        check(proc.pitchBendNow() > 0.4f, "Secondary right-button mouseUp does not snap active PitchWheel drag");
+        panel.mouseUp(makeMouseEvent(panel, { pwC.x, pwC.y - 55.0f }, juce::ModifierKeys::leftButtonModifier, 1, pwC));
+        pumpAudio(proc, 2, 256);
+        check(std::abs(proc.pitchBendNow()) < 1e-4f, "Left-button mouseUp snaps PitchWheel cleanly back to center 8192");
     }
 
     // -------------------------------------------------------------------------
@@ -2172,6 +2218,14 @@ void renderScreenshots(const juce::File& outDir, const juce::File& tempStorage) 
         if (c == 2) proc.uiSetParam(atc1::ParamId::Accent303, 96);
         savePng(renderPanelImage(*ed, 1440, 684, 1.0f), outDir.getChildFile(cartNames[c]));
     }
+
+    // 6. Patch Browser view (expanded 1440x1184 with PatchBrowserComponent open).
+    proc.uiSelectProgram(0, 6);
+    ed->panel().setExpanded(true, false);
+    ed->panel().setBounds(0, 0, 1440, 1184);
+    ed->panel().setPatchBrowserVisible(true);
+    savePng(renderPanelImage(*ed, 1440, 1184, 1.0f), outDir.getChildFile("browser.png"));
+    ed->panel().setPatchBrowserVisible(false);
 
     std::printf("Rendered screenshots to %s\n", outDir.getFullPathName().toRawUTF8());
 }
