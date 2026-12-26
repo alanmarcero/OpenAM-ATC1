@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.6
+- Added hover tooltips across all painted front-panel and programmer controls, unified modulation target names, and updated `IMPORT` and `SAVE / SYX` multi-format labels.
+- Direct value entry pre-fills formatted values and round-trips all 78 parameters (including `0` as `0.0 dB` unity and `C` center stops).
+- Guarded QWERTY note capture during text entry and overlays, snapped the pitch wheel to center on release/collapse, and stopped browser audition notes on close.
+
 ## [0.1.5] - 2026-12-24
 
 - Hovering a button in the patch browser shows its tooltip. The editor had no tooltip window, so the 18 browser tooltips never appeared.
