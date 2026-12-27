@@ -10,6 +10,8 @@
 
 class OpenAMAtc1Editor final : public juce::AudioProcessorEditor {
 public:
+    static constexpr int kFooterH = 20;
+
     explicit OpenAMAtc1Editor(OpenAMAtc1Processor& proc);
     ~OpenAMAtc1Editor() override;
 

@@ -64,22 +64,22 @@ juce::Rectangle<int> OpenAMAtc1Editor::activeWorkArea() const {
 
 void OpenAMAtc1Editor::applyAspectAndSize(int desiredWidth, bool persistScale) {
     const float logW = atc1ui::Atc1Panel::kLogicalW;
-    const float logH = panel_.logicalHeight();
+    const float logH = panel_.logicalHeight() + static_cast<float>(kFooterH);
     const double aspect = static_cast<double>(logW) / static_cast<double>(logH);
 
     const int fittedW = computeFittedWidth(desiredWidth, logW, logH, activeWorkArea(), kMinEditorW, kMaxEditorW);
-    const int fittedH = std::max(320, juce::roundToInt(static_cast<double>(fittedW) / aspect));
+    const int fittedH = std::max(320 + kFooterH, juce::roundToInt(static_cast<double>(fittedW) / aspect));
 
     applyingSize_ = true;
     if (auto* boundsConstrainer = getConstrainer()) {
         boundsConstrainer->setFixedAspectRatio(aspect);
         boundsConstrainer->setSizeLimits(kMinEditorW,
-                                         std::max(300, juce::roundToInt(static_cast<double>(kMinEditorW) / aspect)),
+                                         std::max(300 + kFooterH, juce::roundToInt(static_cast<double>(kMinEditorW) / aspect)),
                                          kMaxEditorW,
                                          juce::roundToInt(static_cast<double>(kMaxEditorW) / aspect));
     }
     setSize(fittedW, fittedH);
-    panel_.setBounds(getLocalBounds());
+    panel_.setBounds(getLocalBounds().withTrimmedBottom(kFooterH));
     applyingSize_ = false;
 
     if (persistScale) {
@@ -91,10 +91,20 @@ void OpenAMAtc1Editor::applyAspectAndSize(int desiredWidth, bool persistScale) {
 
 void OpenAMAtc1Editor::paint(juce::Graphics& g) {
     g.fillAll(juce::Colour(atc1ui::kColChassis));
+    const auto footer = getLocalBounds().removeFromBottom(kFooterH);
+    g.setColour(juce::Colour(atc1ui::kColChassisLo));
+    g.fillRect(footer);
+    g.setColour(juce::Colour(atc1ui::kColSeamLight));
+    g.fillRect(footer.getX(), footer.getY(), footer.getWidth(), 1);
+    g.setColour(juce::Colour(atc1ui::kColInkDim));
+    g.setFont(atc1ui::fontMono(11.0f));
+    g.drawText("v" JucePlugin_VersionString,
+               footer.reduced(8, 1).withTrimmedRight(18),
+               juce::Justification::centredRight, false);
 }
 
 void OpenAMAtc1Editor::resized() {
-    panel_.setBounds(getLocalBounds());
+    panel_.setBounds(getLocalBounds().withTrimmedBottom(kFooterH));
     if (!applyingSize_ && getWidth() >= kMinEditorW) {
         const double sc = static_cast<double>(getWidth()) / static_cast<double>(atc1ui::Atc1Panel::kLogicalW);
         processor_.setSavedUiScale(sc);

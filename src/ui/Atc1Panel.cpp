@@ -295,22 +295,25 @@ float Atc1Panel::uiScale() const {
 }
 
 juce::Point<float> Atc1Panel::toLogical(juce::Point<float> p) const {
-    const float inv = 1.0f / uiScale();
-    return { p.x * inv, p.y * inv };
+    const float sx = uiScale();
+    const float sy = std::max(0.1f, static_cast<float>(getHeight()) / logicalHeight());
+    return { p.x / sx, p.y / sy };
 }
 
 juce::Point<float> Atc1Panel::logicalToComponent(juce::Point<float> logicalPt) const {
-    const float s = uiScale();
-    return { logicalPt.x * s, logicalPt.y * s };
+    const float sx = uiScale();
+    const float sy = std::max(0.1f, static_cast<float>(getHeight()) / logicalHeight());
+    return { logicalPt.x * sx, logicalPt.y * sy };
 }
 
 juce::Rectangle<int> Atc1Panel::logicalToScreenRect(juce::Rectangle<float> logicalRect) const {
-    const float s = uiScale();
+    const float sx = uiScale();
+    const float sy = std::max(0.1f, static_cast<float>(getHeight()) / logicalHeight());
     const juce::Rectangle<int> localRect(
-        juce::roundToInt(logicalRect.getX() * s),
-        juce::roundToInt(logicalRect.getY() * s),
-        std::max(1, juce::roundToInt(logicalRect.getWidth() * s)),
-        std::max(1, juce::roundToInt(logicalRect.getHeight() * s)));
+        juce::roundToInt(logicalRect.getX() * sx),
+        juce::roundToInt(logicalRect.getY() * sy),
+        std::max(1, juce::roundToInt(logicalRect.getWidth() * sx)),
+        std::max(1, juce::roundToInt(logicalRect.getHeight() * sy)));
     return localAreaToGlobal(localRect);
 }
 
@@ -1154,9 +1157,10 @@ void Atc1Panel::paint(juce::Graphics& g) {
     const float physScale = std::max(1.0f, static_cast<float>(g.getInternalContext().getPhysicalPixelScaleFactor()));
     ensureStaticBg(physScale);
 
-    const float s = uiScale();
+    const float sx = uiScale();
+    const float sy = std::max(0.1f, static_cast<float>(getHeight()) / logicalHeight());
     g.saveState();
-    g.addTransform(juce::AffineTransform::scale(s));
+    g.addTransform(juce::AffineTransform::scale(sx, sy));
 
     g.drawImage(cachedBg_, 0.0f, 0.0f, kLogicalW, logicalHeight(),
                 0, 0, cachedBg_.getWidth(), cachedBg_.getHeight());
@@ -1175,7 +1179,8 @@ void Atc1Panel::paint(juce::Graphics& g) {
 
 void Atc1Panel::resized() {
     if (patchBrowser_ != nullptr) {
-        const int topPx = juce::roundToInt(kTopBarH * uiScale());
+        const float sy = std::max(0.1f, static_cast<float>(getHeight()) / logicalHeight());
+        const int topPx = juce::roundToInt(kTopBarH * sy);
         patchBrowser_->setBounds(getLocalBounds().withTrimmedTop(topPx));
     }
     repaint();
@@ -1575,7 +1580,8 @@ void Atc1Panel::setPatchBrowserVisible(bool show) {
     if (show) {
         processor_.rebuildPatchManagerBanks();
         patchBrowser_->reload();
-        const int topPx = juce::roundToInt(kTopBarH * uiScale());
+        const float sy = std::max(0.1f, static_cast<float>(getHeight()) / logicalHeight());
+        const int topPx = juce::roundToInt(kTopBarH * sy);
         patchBrowser_->setBounds(getLocalBounds().withTrimmedTop(topPx));
     }
     patchBrowser_->setVisible(show);

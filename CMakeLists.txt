@@ -198,7 +198,8 @@ if(OPENAMATC1_BUILD_PLUGIN)
             JUCE_STANDALONE_APPLICATION=1
             JucePlugin_Build_Standalone=0
             JUCE_MODAL_LOOPS_PERMITTED=1
-            OPENAM_ATC1_TRADEMARK_FREE=${_tf_def})
+            OPENAM_ATC1_TRADEMARK_FREE=${_tf_def}
+            JucePlugin_VersionString="${ATC1_VERSION}")
         target_link_libraries(OpenAMATC1Shot PRIVATE
             atc1_core
             OpenAMATC1Data

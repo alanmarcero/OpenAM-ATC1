@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.8
+- Added a 20 px bottom footer bar showing the plugin version (`v0.1.8`) cleanly clear of the bottom-right resize grip across both expanded and compact layouts.
+
 ## 0.1.7
 - Raised overall voice bank capacity from 16 to 24 voices (`kMaxVoices = 24`, `UnisonVoices` `2..24`, up to 24-voice polyphony and 24-voice mono/poly Analog Unison).
 - Updated Deck 2 front-panel `UNISON` header (`24-VOICE ANALOG STACK`), documentation, and deterministic 24-voice polyphony/unison DSP tests.

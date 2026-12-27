@@ -19,6 +19,9 @@
 
 namespace {
 
+constexpr int kExpandedEditorH = static_cast<int>(atc1ui::Atc1Panel::kExpandedH) + OpenAMAtc1Editor::kFooterH;
+constexpr int kCompactEditorH = static_cast<int>(atc1ui::Atc1Panel::kCompactH) + OpenAMAtc1Editor::kFooterH;
+
 int gFails = 0;
 
 void check(bool cond, const char* msg) {
@@ -188,7 +191,6 @@ bool isBitSet(int note, uint64_t lo, uint64_t hi) {
 
 juce::Image renderPanelImage(OpenAMAtc1Editor& ed, int widthPx, int heightPx, float physScale = 1.0f) {
     ed.setBounds(0, 0, widthPx, heightPx);
-    ed.panel().setBounds(0, 0, widthPx, heightPx);
     ed.panel().refreshSnapshot();
 
     const int imgW = juce::roundToInt(static_cast<float>(widthPx) * physScale);
@@ -196,7 +198,7 @@ juce::Image renderPanelImage(OpenAMAtc1Editor& ed, int widthPx, int heightPx, fl
     juce::Image img(juce::Image::ARGB, imgW, imgH, true, juce::SoftwareImageType());
     juce::Graphics g(img);
     g.addTransform(juce::AffineTransform::scale(physScale));
-    ed.panel().paintEntireComponent(g, false);
+    ed.paintEntireComponent(g, false);
     return img;
 }
 
@@ -234,15 +236,24 @@ void runAllUiInvariants(const juce::File& tempStorage) {
 
     auto ed = std::make_unique<OpenAMAtc1Editor>(proc);
     ed->setDeterministicSnapshotMode(true);
-    ed->setBounds(0, 0, 1440, 1184);
     ed->panel().setExpanded(true, false);
-    ed->panel().setBounds(0, 0, 1440, 1184);
+    ed->setBounds(0, 0, 1440, kExpandedEditorH);
     ed->panel().refreshSnapshot();
 
     auto& panel = ed->panel();
     const auto& deck = panel.editorDeck();
     const auto& slots = deck.slots();
     const auto& cards = deck.cards();
+
+    check(panel.getBounds() == ed->getLocalBounds().withTrimmedBottom(OpenAMAtc1Editor::kFooterH),
+          "Expanded editor reserves exact kFooterH bottom strip below panel");
+    panel.setExpanded(false, true);
+    check(panel.getBounds() == ed->getLocalBounds().withTrimmedBottom(OpenAMAtc1Editor::kFooterH)
+          && ed->getHeight() < kExpandedEditorH,
+          "Compact editor resizes cleanly and reserves exact kFooterH bottom strip below panel");
+    panel.setExpanded(true, true);
+    ed->setBounds(0, 0, 1440, kExpandedEditorH);
+    panel.refreshSnapshot();
 
     // ATC1-c6: the patch browser tooltips show only through a TooltipWindow.
     const auto& editorChildren = ed->getChildren();
@@ -350,7 +361,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
 
         {
             auto tmpEd = std::make_unique<OpenAMAtc1Editor>(proc);
-            tmpEd->setBounds(0, 0, 1440, 1184);
+            tmpEd->setBounds(0, 0, 1440, kExpandedEditorH);
             tmpEd->panel().setPatchBrowserVisible(true);
             tmpEd->panel().triggerBrowserAutoAuditionForTesting();
             pumpAudio(proc, 2, 256);
@@ -453,7 +464,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                 check(fullCount > 0, "PatchBrowser initially shows patches");
                 browser->setSearchText("zzzz_nonexistent_patch_query_9999");
                 check(browser->filteredPatches().empty(), "Unmatched search query yields 0 results cleanly");
-                (void)renderPanelImage(*ed, 1440, 1184, 1.0f); // Exercises 0-results paintOverChildren hint
+                (void)renderPanelImage(*ed, 1440, kExpandedEditorH, 1.0f); // Exercises 0-results paintOverChildren hint
                 panel.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
                 check(panel.isPatchBrowserVisible() && browser->searchText().isEmpty()
                       && browser->filteredPatches().size() == fullCount,
@@ -475,9 +486,9 @@ void runAllUiInvariants(const juce::File& tempStorage) {
                 panel.setExpanded(exp, false);
                 const float sc = scales[static_cast<size_t>(iter % 5)];
                 const int w = juce::roundToInt(1440.0f * sc);
-                const int h = juce::roundToInt((exp ? 1184.0f : 684.0f) * sc);
+                const int baseH = exp ? kExpandedEditorH : kCompactEditorH;
+                const int h = juce::roundToInt(static_cast<float>(baseH) * sc);
                 ed->setBounds(0, 0, w, h);
-                panel.setBounds(0, 0, w, h);
                 proc.uiSetParam(atc1::ParamId::CartridgeType, iter % 4);
                 panel.setPatchBrowserVisible((iter % 3) == 1);
                 juce::MidiBuffer stressMidi;
@@ -489,8 +500,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
             }
             panel.setPatchBrowserVisible(false);
             panel.setExpanded(true, false);
-            ed->setBounds(0, 0, 1440, 1184);
-            panel.setBounds(0, 0, 1440, 1184);
+            ed->setBounds(0, 0, 1440, kExpandedEditorH);
             proc.uiSelectProgram(0, 0);
             proc.uiPanic();
             pumpAudio(proc, 2, 256);
@@ -853,7 +863,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         check(panel.isExpanded(), "EDITOR toggle ignores Right-click");
         panel.mouseDown(makeMouseEvent(panel, edPt, juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier));
         check(panel.isExpanded(), "EDITOR toggle ignores Alt-click");
-        check(OpenAMAtc1Editor::computeFittedWidth(1440, 1440.0f, 1184.0f, { 0, 0, 1280, 720 }) <= 1248,
+        check(OpenAMAtc1Editor::computeFittedWidth(1440, 1440.0f, static_cast<float>(kExpandedEditorH), { 0, 0, 1280, 720 }) <= 1248,
               "computeFittedWidth clamps expanded editor cleanly to display work area");
 
         // Right-click & Alt-click on toggle slot do NOT toggle value!
@@ -1960,8 +1970,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         // Mid-drag editor destruction snaps Pitch Bend to 0.0.
         {
             auto tmpEd = std::make_unique<OpenAMAtc1Editor>(proc);
-            tmpEd->setBounds(0, 0, 1440, 1184);
-            tmpEd->panel().setBounds(0, 0, 1440, 1184);
+            tmpEd->setBounds(0, 0, 1440, kExpandedEditorH);
             const auto c = tmpEd->panel().logicalToComponent(tmpEd->panel().pitchWheelBounds().getCentre());
             tmpEd->panel().mouseDown(makeMouseEvent(tmpEd->panel(), c, juce::ModifierKeys::leftButtonModifier));
             tmpEd->panel().mouseDrag(makeMouseEvent(tmpEd->panel(), { c.x, c.y - 80.0f }, juce::ModifierKeys::leftButtonModifier, 1, c));
@@ -2164,8 +2173,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         // Editor destruction mid-press releases keybed note.
         {
             auto tmpEd = std::make_unique<OpenAMAtc1Editor>(proc);
-            tmpEd->setBounds(0, 0, 1440, 1184);
-            tmpEd->panel().setBounds(0, 0, 1440, 1184);
+            tmpEd->setBounds(0, 0, 1440, kExpandedEditorH);
             const auto kr = tmpEd->panel().keyBoundsForMidi(62);
             const auto kp = tmpEd->panel().logicalToComponent({ kr.getCentreX(), kr.getBottom() - 10.0f });
             tmpEd->panel().mouseDown(makeMouseEvent(tmpEd->panel(), kp, juce::ModifierKeys::leftButtonModifier));
@@ -2275,8 +2283,8 @@ void runAllUiInvariants(const juce::File& tempStorage) {
     {
         proc.uiSelectProgram(OpenAMAtc1Processor::kFirstFactoryBankIndex, 6); // Bank 2: MINI #135 Black Bubble
         ed->panel().setExpanded(true, false);
-        const auto imgA = renderPanelImage(*ed, 1440, 1184, 1.0f);
-        const auto imgB = renderPanelImage(*ed, 1440, 1184, 1.0f);
+        const auto imgA = renderPanelImage(*ed, 1440, kExpandedEditorH, 1.0f);
+        const auto imgB = renderPanelImage(*ed, 1440, kExpandedEditorH, 1.0f);
         check(imagesBitIdentical(imgA, imgB), "Deterministic UI renders are 100% bit-identical");
     }
 
@@ -2293,19 +2301,20 @@ void renderScreenshots(const juce::File& outDir, const juce::File& tempStorage) 
     auto ed = std::make_unique<OpenAMAtc1Editor>(proc);
     ed->setDeterministicSnapshotMode(true);
 
-    // 1. Expanded default view (1x = 1440x1184 & 2x = 2880x2368 for crisp crops): Bank 1 #007 Black Bubble (MINI).
+    // 1. Expanded default view (1x = 1440x1204 & 2x = 2880x2408 for crisp crops): Bank 1 #007 Black Bubble (MINI).
     proc.uiSelectProgram(0, 6);
     ed->panel().setExpanded(true, false);
-    const auto preview1x = renderPanelImage(*ed, 1440, 1184, 1.0f);
+    const auto preview1x = renderPanelImage(*ed, 1440, kExpandedEditorH, 1.0f);
     savePng(preview1x, outDir.getChildFile("preview.png"));
-    savePng(renderPanelImage(*ed, 1440, 1184, 2.0f), outDir.getChildFile("preview_2x.png"));
+    savePng(renderPanelImage(*ed, 1440, kExpandedEditorH, 2.0f), outDir.getChildFile("preview_2x.png"));
 
-    // 2. 0.75x scale view (1080x888).
-    savePng(renderPanelImage(*ed, 1080, 888, 1.0f), outDir.getChildFile("scale_075.png"));
+    // 2. 0.75x scale view (1080x903).
+    savePng(renderPanelImage(*ed, 1080, juce::roundToInt(static_cast<float>(kExpandedEditorH) * 0.75f), 1.0f),
+            outDir.getChildFile("scale_075.png"));
 
-    // 3. Compact 3-deck view (1440x684).
+    // 3. Compact 3-deck view (1440x704).
     ed->panel().setExpanded(false, false);
-    savePng(renderPanelImage(*ed, 1440, 684, 1.0f), outDir.getChildFile("compact.png"));
+    savePng(renderPanelImage(*ed, 1440, kCompactEditorH, 1.0f), outDir.getChildFile("compact.png"));
 
     // 4. Lit performance state (expanded, SEM active in BP mode, Analog Unison + Poly active, Mod Wheel 0.72, held C3+E3+G3 chord, live DSP scope & meter).
     ed->panel().setExpanded(true, false);
@@ -2324,7 +2333,7 @@ void renderScreenshots(const juce::File& outDir, const juce::File& tempStorage) 
     proc.uiNoteOn(55, 100);
     pumpAudio(proc, 10, 256);
     ed->setDeterministicSnapshotMode(false);
-    savePng(renderPanelImage(*ed, 1440, 1184, 1.0f), outDir.getChildFile("lit.png"));
+    savePng(renderPanelImage(*ed, 1440, kExpandedEditorH, 1.0f), outDir.getChildFile("lit.png"));
     ed->setDeterministicSnapshotMode(true);
     proc.uiPanic();
     proc.uiSetModWheel(0.0f);
@@ -2337,15 +2346,15 @@ void renderScreenshots(const juce::File& outDir, const juce::File& tempStorage) 
         proc.uiSelectProgram(c, 0);
         proc.uiSetParam(atc1::ParamId::CartridgeType, c);
         if (c == 2) proc.uiSetParam(atc1::ParamId::Accent303, 96);
-        savePng(renderPanelImage(*ed, 1440, 684, 1.0f), outDir.getChildFile(cartNames[c]));
+        savePng(renderPanelImage(*ed, 1440, kCompactEditorH, 1.0f), outDir.getChildFile(cartNames[c]));
     }
 
-    // 6. Patch Browser view (expanded 1440x1184 with PatchBrowserComponent open).
+    // 6. Patch Browser view (expanded 1440x1204 with PatchBrowserComponent open).
     proc.uiSelectProgram(0, 6);
     ed->panel().setExpanded(true, false);
-    ed->panel().setBounds(0, 0, 1440, 1184);
+    ed->setBounds(0, 0, 1440, kExpandedEditorH);
     ed->panel().setPatchBrowserVisible(true);
-    savePng(renderPanelImage(*ed, 1440, 1184, 1.0f), outDir.getChildFile("browser.png"));
+    savePng(renderPanelImage(*ed, 1440, kExpandedEditorH, 1.0f), outDir.getChildFile("browser.png"));
     ed->panel().setPatchBrowserVisible(false);
 
     std::printf("Rendered screenshots to %s\n", outDir.getFullPathName().toRawUTF8());
