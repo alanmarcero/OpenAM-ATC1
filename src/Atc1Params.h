@@ -407,7 +407,7 @@ inline const std::array<ParamSpec, kParamCount>& allParams() {
         { ParamId::UnisonOn,     "unison_on",     GroupId::Unison, SectionId::Yellow,    "Unison Enable",   "UNISON", kNoCc, 0,  1,   0, false, kCartAll, ControlKind::Toggle,    ParamFormat::OnOff },
         { ParamId::UnisonPoly,   "unison_poly",   GroupId::Unison, SectionId::CoralRed,  "Polyphonic Mode", "POLY",   kNoCc, 0,  1,   0, false, kCartAll, ControlKind::Toggle,    ParamFormat::OnOff },
         { ParamId::UnisonAnalog, "unison_analog", GroupId::Unison, SectionId::SageGreen, "Unison Model",    "MODEL",  kNoCc, 0,  2,   1, false, kCartAll, ControlKind::Segmented, ParamFormat::UnisonModel },
-        { ParamId::UnisonVoices, "unison_voices", GroupId::Unison, SectionId::Orange,    "Unison Voices",   "VOICES", kNoCc, 2, 16,   4, false, kCartAll, ControlKind::Knob,      ParamFormat::UnisonVoices },
+        { ParamId::UnisonVoices, "unison_voices", GroupId::Unison, SectionId::Orange,    "Unison Voices",   "VOICES", kNoCc, 2, 24,   4, false, kCartAll, ControlKind::Knob,      ParamFormat::UnisonVoices },
         { ParamId::UnisonDetune, "unison_detune", GroupId::Unison, SectionId::Orange,    "Unison Detune",   "DETUNE", kNoCc, 0, 50,  18, false, kCartAll, ControlKind::Knob,      ParamFormat::Cents50 },
         { ParamId::UnisonSpread, "unison_spread", GroupId::Unison, SectionId::Blue,      "Unison Spread",   "SPREAD", kNoCc, 0, 100, 100, false, kCartAll, ControlKind::Knob,     ParamFormat::Percent100 }
     }};

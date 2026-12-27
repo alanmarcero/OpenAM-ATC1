@@ -135,6 +135,12 @@ int main() {
           && std::string(kModDestLong[4]) == std::string(kLfoDestLong[5]), "Unified target name: X-Mod Amount");
     check(std::string(kEnv3DestLong[7]) == std::string(kLfoDestLong[8])
           && std::string(kModDestLong[7]) == std::string(kLfoDestLong[8]), "Unified target name: VCF Resonance");
+    check(spec(ParamId::UnisonVoices).minVal == 2 && spec(ParamId::UnisonVoices).maxVal == 24,
+          "UnisonVoices spans 2..24");
+    check(formatValue(spec(ParamId::UnisonVoices), 24) == "24V"
+          && formatLed3(ParamId::UnisonVoices, 24) == "24"
+          && formatOption(spec(ParamId::UnisonVoices), 24) == "24 Voices",
+          "UnisonVoices 24 formats cleanly across LED, pill, and option text");
 
     std::printf("test_atc1_params: %s (%d failures, %zu params, %zu native CCs)\n",
                 gFails == 0 ? "PASSED" : "FAILED", gFails, params.size(), seenCcs.size());

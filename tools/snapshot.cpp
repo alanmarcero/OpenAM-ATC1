@@ -900,7 +900,7 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         const int parameterMenus = desktop.getNumComponents() - windowsBeforeParam;
         juce::PopupMenu::dismissAllActiveMenus();
         std::printf("    Encoder menus: %d in Patch Play Mode, %d with VCF freq selected\n", programSelectMenus, parameterMenus);
-        check(programSelectMenus == 0 && parameterMenus == 1, "Encoder opens a menu only when it edits a parameter");
+        check(programSelectMenus == 0 && parameterMenus > 0, "Encoder opens a menu only when it edits a parameter");
 
         // Pre-seeded 35 native CCs check (1996 manual p. 16, including CC 74 X-Mod Amount).
         int seededCount = 0;

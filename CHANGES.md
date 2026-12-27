@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.7
+- Raised overall voice bank capacity from 16 to 24 voices (`kMaxVoices = 24`, `UnisonVoices` `2..24`, up to 24-voice polyphony and 24-voice mono/poly Analog Unison).
+- Updated Deck 2 front-panel `UNISON` header (`24-VOICE ANALOG STACK`), documentation, and deterministic 24-voice polyphony/unison DSP tests.
+
 ## 0.1.6
 - Added hover tooltips across all painted front-panel and programmer controls, unified modulation target names, and updated `IMPORT` and `SAVE / SYX` multi-format labels.
 - Direct value entry pre-fills formatted values and round-trips all 78 parameters (including `0` as `0.0 dB` unity and `C` center stops).

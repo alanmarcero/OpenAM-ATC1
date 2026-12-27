@@ -284,7 +284,7 @@ private:
 class Atc1Engine {
 public:
     static constexpr size_t kScopeSize = 256;
-    static constexpr int kMaxVoices = 16;
+    static constexpr int kMaxVoices = 24;
 
     Atc1Engine();
 
@@ -515,7 +515,7 @@ private:
     std::array<float, kScopeSize> scope_{};
     size_t scopeWriteIdx_ = 0;
 
-    // 16-card Analog Unison & Polyphonic voice bank (shares ExpAdsr alpha tables; zero heap allocation).
+    // 24-card Analog Unison & Polyphonic voice bank (shares ExpAdsr alpha tables; zero heap allocation).
     std::array<PolyVoice, kMaxVoices> polyVoices_{};
     openam_unison::SumStage sumStage_{};
     float unisonBody_ = 1.0f;

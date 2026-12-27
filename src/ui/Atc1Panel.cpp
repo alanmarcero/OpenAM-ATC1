@@ -601,7 +601,7 @@ void Atc1Panel::paintStaticLayer(juce::Graphics& g) const {
     g.drawText("UNISON", uniHdr.reduced(10.0f, 0.0f), juce::Justification::centredLeft, false);
     g.setColour(juce::Colour(kColInkDim));
     g.setFont(fontPad(8.8f));
-    g.drawText("16-VOICE ANALOG STACK", uniHdr.reduced(10.0f, 0.0f), juce::Justification::centredRight, false);
+    g.drawText("24-VOICE ANALOG STACK", uniHdr.reduced(10.0f, 0.0f), juce::Justification::centredRight, false);
 
     // =========================================================================
     // DECK 3: KEYBOARD & WHEELS CHASSIS + END CHEEKS (y = 440..684)

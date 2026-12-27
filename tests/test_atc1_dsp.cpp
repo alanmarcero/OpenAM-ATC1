@@ -1540,7 +1540,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 9. Multi-Voice Analog Unison (Fundamental Stability dipDb, 2-Voice Pan, Stereo Width) & 16-Voice Polyphony.
+    // 9. Multi-Voice Analog Unison (Fundamental Stability dipDb, 2-Voice Pan, Stereo Width) & 24-Voice Polyphony.
     {
         openam_unison::Settings defSettings;
         check(defSettings.model == 1, "openam_unison::Settings defaults to model = 1 (Analog 60% detune)");
@@ -1709,7 +1709,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        // 9c. Polyphonic Mode (4-note chord) & 16-Voice Poly Unison (4 notes x 4 unison voices + voice stealing).
+        // 9c. Polyphonic Mode (4-note chord, 24-voice polyphony), 24-Voice Poly Unison (6 x 4 + steal), & 24-Voice Mono Unison.
         {
             constexpr double sr = 48000.0;
             Atc1Engine polyEng;
@@ -1743,7 +1743,39 @@ int main(int argc, char** argv) {
             check(mC4 > 0.03 && mE4 > 0.03 && mG4 > 0.03 && mB4 > 0.03,
                   "Poly mode renders simultaneous 4-note Cmaj7 chord with all 4 fundamentals audible");
 
-            // 16-Voice Poly Unison (4 notes x 4 stacked cards = 16 cards) + 5th note group steal + clean release.
+            // 24-Voice Polyphony: 24 simultaneous held notes play cleanly with 0 NaNs, <= 0 dBFS, and clean release.
+            polyEng.loadPatch(pp, true);
+            int polyNote = 36;
+            while (polyNote < 36 + Atc1Engine::kMaxVoices) {
+                polyEng.noteOn(polyNote, 108);
+                ++polyNote;
+            }
+            std::vector<float> p24L(2048), p24R(2048);
+            polyEng.processBlock(p24L.data(), p24R.data(), nullptr, 2048, 1.0f);
+            const int active24Poly = polyEng.activeVoices();
+            float peak24Poly = 0.0f;
+            const bool fin24Poly = std::all_of(p24L.begin(), p24L.end(), [&peak24Poly](float x) {
+                peak24Poly = std::max(peak24Poly, std::abs(x));
+                return std::isfinite(x);
+            }) && std::all_of(p24R.begin(), p24R.end(), [&peak24Poly](float x) {
+                peak24Poly = std::max(peak24Poly, std::abs(x));
+                return std::isfinite(x);
+            });
+            polyNote = 36;
+            while (polyNote < 36 + Atc1Engine::kMaxVoices) {
+                polyEng.noteOff(polyNote);
+                ++polyNote;
+            }
+            std::vector<float> relL(24576), relR(24576);
+            polyEng.processBlock(relL.data(), relR.data(), nullptr, 24576, 1.0f);
+            const double tail24Poly = rmsOf(relL, 20480, 24576);
+            std::printf("  24-voice Polyphony: active=%d fin=%d peak=%.4f tailRms=%.6e\n",
+                        active24Poly, int(fin24Poly), peak24Poly, tail24Poly);
+            check(active24Poly == Atc1Engine::kMaxVoices && fin24Poly && peak24Poly > 0.05f && peak24Poly <= 1.0f
+                      && polyEng.activeVoices() == 0 && tail24Poly < 1e-4,
+                  "24 simultaneous polyphonic voices stay finite, <= 0 dBFS, and release cleanly to silence");
+
+            // 24-Voice Poly Unison (6 notes x 4 stacked cards = 24 cards) + 7th note group steal + clean release.
             pp.set(ParamId::Osc1Saw, 1);
             pp.set(ParamId::Osc1Tri, 0);
             pp.set(ParamId::UnisonOn, 1);
@@ -1751,23 +1783,54 @@ int main(int argc, char** argv) {
             pp.set(ParamId::UnisonDetune, 20);
             pp.set(ParamId::UnisonSpread, 100);
             polyEng.loadPatch(pp, true);
-            for (int n : { 48, 55, 60, 64, 67 }) {
+            const std::array<int, 7> stackNotes = { 48, 52, 55, 60, 64, 67, 72 };
+            std::for_each(stackNotes.begin(), stackNotes.end(), [&](int n) {
                 polyEng.noteOn(n, 110);
                 polyEng.processBlock(pl.data(), pr.data(), nullptr, 512, 1.0f);
-            }
-            float peak16 = 0.0f;
-            bool fin16 = true;
-            for (int i = 0; i < 512; ++i) {
-                if (!std::isfinite(pl[size_t(i)]) || !std::isfinite(pr[size_t(i)])) fin16 = false;
-                peak16 = std::max(peak16, std::max(std::abs(pl[size_t(i)]), std::abs(pr[size_t(i)])));
-            }
-            for (int n : { 48, 55, 60, 64, 67 }) polyEng.noteOff(n);
-            std::vector<float> relL(24576), relR(24576);
+            });
+            const int active24Stack = polyEng.activeVoices();
+            float peak24 = 0.0f;
+            const bool fin24 = std::all_of(pl.begin(), pl.begin() + 512, [&peak24](float x) {
+                peak24 = std::max(peak24, std::abs(x));
+                return std::isfinite(x);
+            }) && std::all_of(pr.begin(), pr.begin() + 512, [&peak24](float x) {
+                peak24 = std::max(peak24, std::abs(x));
+                return std::isfinite(x);
+            });
+            std::for_each(stackNotes.begin(), stackNotes.end(), [&polyEng](int n) { polyEng.noteOff(n); });
             polyEng.processBlock(relL.data(), relR.data(), nullptr, 24576, 1.0f);
             const double tailRms = rmsOf(relL, 20480, 24576);
-            std::printf("  16-voice Poly Unison: fin=%d peak=%.4f tailRms=%.6e\n", int(fin16), peak16, tailRms);
-            check(fin16 && peak16 > 0.05f && peak16 <= 1.0f && tailRms < 1e-4,
-                  "16-voice Poly Unison + 5th-note steal stays finite, <= 0 dBFS, and releases to silence");
+            std::printf("  24-voice Poly Unison: active=%d fin=%d peak=%.4f tailRms=%.6e\n",
+                        active24Stack, int(fin24), peak24, tailRms);
+            check(active24Stack == Atc1Engine::kMaxVoices && fin24 && peak24 > 0.05f && peak24 <= 1.0f
+                      && tailRms < 1e-4,
+                  "24-voice Poly Unison + 7th-note steal stays finite, <= 0 dBFS, and releases to silence");
+
+            // 24-Voice Mono Analog Unison (24 stacked cards on one held note) stays finite, stereo, and <= 0 dBFS.
+            pp.set(ParamId::UnisonPoly, 0);
+            pp.set(ParamId::UnisonVoices, Atc1Engine::kMaxVoices);
+            polyEng.loadPatch(pp, true);
+            polyEng.noteOn(48, 112);
+            std::vector<float> m24L(4096), m24R(4096);
+            polyEng.processBlock(m24L.data(), m24R.data(), nullptr, 4096, 1.0f);
+            const int active24Mono = polyEng.activeVoices();
+            float peak24Mono = 0.0f;
+            double diff24Acc = 0.0;
+            bool fin24Mono = true;
+            size_t idx24 = 512;
+            while (idx24 < m24L.size()) {
+                if (!std::isfinite(m24L[idx24]) || !std::isfinite(m24R[idx24])) fin24Mono = false;
+                peak24Mono = std::max(peak24Mono, std::max(std::abs(m24L[idx24]), std::abs(m24R[idx24])));
+                const double d = double(m24L[idx24]) - double(m24R[idx24]);
+                diff24Acc += d * d;
+                ++idx24;
+            }
+            const double side24Rms = std::sqrt(diff24Acc / 3584.0);
+            std::printf("  24-voice Mono Unison: active=%d fin=%d peak=%.4f diffRms=%.4f\n",
+                        active24Mono, int(fin24Mono), peak24Mono, side24Rms);
+            check(active24Mono == Atc1Engine::kMaxVoices && fin24Mono && peak24Mono > 0.05f && peak24Mono <= 1.0f
+                      && side24Rms > 0.005,
+                  "24-voice Mono Analog Unison stays finite, stereo, and <= 0 dBFS");
         }
 
         // 9d. Smooth VCA release tail across 10 ms windows in both Mono and Poly/Unison modes.
@@ -1973,12 +2036,12 @@ int main(int argc, char** argv) {
             const std::vector<std::array<double, 2>> cases = {
                 extLevelDb(0, 0, 4, { 48 }, false),
                 extLevelDb(1, 0, 4, { 48 }, false),
-                extLevelDb(1, 0, 16, { 48 }, false),
+                extLevelDb(1, 0, Atc1Engine::kMaxVoices, { 48 }, false),
                 extLevelDb(0, 1, 4, { 48, 52, 55, 59 }, false),
                 extLevelDb(1, 0, 4, { 48 }, true),
             };
             std::printf("  EXT IN dB vs mono idle (L/R): mono note %+.2f/%+.2f, unison 4 %+.2f/%+.2f, "
-                        "unison 16 %+.2f/%+.2f, poly 4 notes %+.2f/%+.2f, idle after unison 4 %+.2f/%+.2f\n",
+                        "unison 24 %+.2f/%+.2f, poly 4 notes %+.2f/%+.2f, idle after unison 4 %+.2f/%+.2f\n",
                         cases[0][0] - ref[0], cases[0][1] - ref[1], cases[1][0] - ref[0], cases[1][1] - ref[1],
                         cases[2][0] - ref[0], cases[2][1] - ref[1], cases[3][0] - ref[0], cases[3][1] - ref[1],
                         cases[4][0] - ref[0], cases[4][1] - ref[1]);
@@ -2007,7 +2070,7 @@ int main(int argc, char** argv) {
             pg.set(ParamId::VcfResonance, 0);
             pg.set(ParamId::Env2Release, 46);
             pg.set(ParamId::UnisonOn, 1);
-            pg.set(ParamId::UnisonVoices, 16);
+            pg.set(ParamId::UnisonVoices, Atc1Engine::kMaxVoices);
             Atc1Engine eng;
             eng.prepare(48000.0);
             eng.loadPatch(pg, true);
@@ -2034,7 +2097,7 @@ int main(int argc, char** argv) {
                 const double rmsBefore = rmsOf(gateL, size_t(idleAt - 480), size_t(idleAt));
                 const double rmsAfter = rmsOf(gateL, size_t(idleAt), size_t(idleAt + 480));
                 const double rmsSettled = rmsOf(gateL, size_t(idleAt + 960), size_t(idleAt + 1440));
-                std::printf("  EXT IN GATE, Unison 16 cards go idle at %.3f s: max step %.5f (steady %.5f), "
+                std::printf("  EXT IN GATE, Unison 24 cards go idle at %.3f s: max step %.5f (steady %.5f), "
                             "10 ms RMS %.4f -> %.4f, 20-30 ms after %.4f\n",
                             double(idleAt) / 48000.0, idleStep, steadyStep, rmsBefore, rmsAfter, rmsSettled);
                 check(idleStep < 1.5f * steadyStep && rmsAfter > 0.7 * rmsBefore
@@ -2067,7 +2130,7 @@ int main(int argc, char** argv) {
             pd.set(ParamId::ExtInLevel, 100);
             pd.set(ParamId::ExtInThru, 1);
             pd.set(ParamId::UnisonOn, 1);
-            pd.set(ParamId::UnisonVoices, 16);
+            pd.set(ParamId::UnisonVoices, Atc1Engine::kMaxVoices);
             Atc1Engine eng;
             eng.prepare(48000.0);
             eng.loadPatch(pd, true);
@@ -2122,7 +2185,7 @@ int main(int argc, char** argv) {
                 pz.set(ParamId::VcfResonance, 0);
                 pz.set(ParamId::ExtInLevel, 100);
                 pz.set(ParamId::ExtInThru, 1);
-                pz.set(ParamId::UnisonVoices, 16);
+                pz.set(ParamId::UnisonVoices, Atc1Engine::kMaxVoices);
                 Atc1Engine eng;
                 eng.prepare(48000.0);
                 eng.loadPatch(pz, true);
