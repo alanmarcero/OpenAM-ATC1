@@ -104,9 +104,8 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DOPENAM_ATC1_TRADEMARK_FREE=ON
 
 ---
 
-## Credits & Licenses
+## License
 
-- **Code:** Mozilla Public License 2.0 ([LICENSE](LICENSE)), Copyright (C) 2026 Alan Marcero.
-- **Factory Presets:** `01.28.1998` ATC-1 factory reset banks bundled unmodified (SHA-256 checksums documented in [presets/README.md](presets/README.md) and [docs/SYSEX.md](docs/SYSEX.md)).
-- **Alan M Bank A:** 128 monophonic patches by Alan Marcero, bundled alongside the repository under MPL-2.0 (see [presets/README.md](presets/README.md)).
-- **Embedded Fonts (SIL OFL 1.1):** Archivo Condensed/SemiCondensed Bold (`fonts/OFL-Archivo.txt`), Jost SemiBold (`fonts/OFL-Jost.txt`), and JetBrains Mono Medium (`fonts/OFL-JetBrainsMono.txt`).
+Distributed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE) and [THIRD_PARTY.md](THIRD_PARTY.md). Bundled UI fonts under `fonts/` are licensed under the SIL Open Font License 1.1 (`fonts/OFL-*.txt`).
+
+- Historical/community third-party `.syx` banks under `presets/` are excluded from the AGPL-3.0 source grant; see [`presets/README.md`](presets/README.md).
