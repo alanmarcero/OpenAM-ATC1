@@ -12,5 +12,5 @@ This project and its compiled plugin/standalone binaries are distributed under t
   - **zlib / libpng** — zlib License.
   - **FLAC / Ogg Vorbis** — BSD-3-Clause License (Copyright (C) Xiph.Org Foundation).
   - **HarfBuzz** — Old MIT License; **SheenBidi** — Apache License 2.0.
-- **Shared Suite Modules (`src/suite/`, `cmake/OpenAMSuite.cmake`)** — Files carrying `SPDX-License-Identifier: MPL-2.0` (including `SectionZoom.h`, Copyright (C) 2026 swtdr34mz) are combined into this Larger Work under **AGPL-3.0** pursuant to **Mozilla Public License 2.0 Section 3.3** (`https://mozilla.org/MPL/2.0/`).
+- **Shared Suite Modules (`src/suite/`)** — Files carrying `SPDX-License-Identifier: MPL-2.0` (`PanelDialog.h`, `PatchFolderIO.h`, `WindowSize.h`, Copyright (C) 2026 swtdr34mz) are combined into this Larger Work under **AGPL-3.0** pursuant to **Mozilla Public License 2.0 Section 3.3** (`https://mozilla.org/MPL/2.0/`).
 - **Bundled Fonts (`fonts/`)** — Licensed under the **SIL Open Font License 1.1** (`OFL-Archivo.txt`, `OFL-JetBrainsMono.txt`, `OFL-Jost.txt`).
