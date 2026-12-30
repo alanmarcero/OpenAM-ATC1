@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.9
+- Added interactive one-click MIDI Learn across all 78 parameters with top-level right-click / Alt-click `MIDI Learn` and `MIDI Unlearn (CC N)` menu items (plus direct MIDI Learn on the front-panel `[ANALOG]` menu), a pulsing floating editor banner with Esc/click cancel and learned confirmation, friendly parameter display names in the Deck 4 inspection strip and footer bar, and host-display dirty notifications.
+- Guarded MIDI Learn against DAW channel mode messages (`CC 120-127`) so Panic (`CC 120`), Reset All Controllers (`CC 121`), Local Control (`CC 122`), and All Notes Off (`CC 123`) always execute normally without hijacking or being swallowed by armed MIDI Learn.
+
 ## 0.1.8
 - Added a 20 px bottom footer bar showing the plugin version (`v0.1.8`) cleanly clear of the bottom-right resize grip across both expanded and compact layouts.
 

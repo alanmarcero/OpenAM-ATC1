@@ -403,7 +403,8 @@ void Atc1EditorDeck::paint(juce::Graphics& g,
     const int iVal = snap.paramValue(inspectId);
     juce::String inspectText;
     if (snap.isLearningCc) {
-        inspectText = "MIDI CC LEARN ACTIVE: WIGGLE ANY HARDWARE CC TO BIND [" + snap.learningParamId + "]";
+        const auto display = snap.learningParamName.isNotEmpty() ? snap.learningParamName : snap.learningParamId;
+        inspectText = "MIDI LEARN: " + display + " - move any MIDI CC (Esc or click banner to cancel)";
     }
     if (!snap.isLearningCc) {
         const int cc = snap.assignedCc[static_cast<size_t>(inspectId)];

@@ -661,8 +661,8 @@ void OpenAMAtc1Processor::handleMidiMessage(const juce::MidiMessage& msg, bool b
     const int cc = msg.getControllerNumber();
     const int val = msg.getControllerValue();
 
-    // Wiggle-to-learn captures external incoming CCs first (never internal UI Panic / Mod Wheel).
-    if (!bypassChannelFilter && midiCc_.isLearning()) {
+    // MIDI Learn captures external incoming CCs 0-119 first (never internal UI events or channel mode CCs 120-127).
+    if (!bypassChannelFilter && cc < 120 && midiCc_.isLearning()) {
         midiCc_.applyCc(cc, val);
         return;
     }
@@ -1249,6 +1249,7 @@ OpenAMAtc1Processor::UiSnapshot OpenAMAtc1Processor::getUiSnapshot() const {
     snap.midiLedLit = midiLedCountdown_.load(std::memory_order_relaxed) > 0;
     snap.isLearningCc = midiCc_.isLearning();
     snap.learningParamId = midiCc_.learningParamId();
+    snap.learningParamName = midiCc_.learningDisplayName();
     snap.editorExpanded = editorExpanded_.load(std::memory_order_relaxed);
     snap.stateRevision = stateRevision_.load(std::memory_order_relaxed);
     snap.ccRevision = midiCc_.revision();

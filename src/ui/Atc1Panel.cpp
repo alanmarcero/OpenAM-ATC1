@@ -1197,7 +1197,8 @@ bool Atc1Panel::snapshotsDiffer(const OpenAMAtc1Processor::UiSnapshot& a,
         || a.isEdited != b.isEdited || a.compareActive != b.compareActive) return true;
     if (std::abs(a.pitchBend - b.pitchBend) > 1e-4f || std::abs(a.modWheel - b.modWheel) > 1e-4f) return true;
     if (a.heldNotesLo != b.heldNotesLo || a.heldNotesHi != b.heldNotesHi) return true;
-    if (a.isLearningCc != b.isLearningCc || a.learningParamId != b.learningParamId) return true;
+    if (a.isLearningCc != b.isLearningCc || a.learningParamId != b.learningParamId
+        || a.learningParamName != b.learningParamName) return true;
     if (a.editorExpanded != b.editorExpanded || a.stateRevision != b.stateRevision || a.ccRevision != b.ccRevision) return true;
     if (std::abs(a.unisonBody - b.unisonBody) > 1e-4f || std::abs(a.unisonVintage - b.unisonVintage) > 1e-4f) return true;
     if (deterministicSnapshot_) return false;
@@ -1223,9 +1224,14 @@ void Atc1Panel::refreshSnapshot(bool forceRepaint) {
         wheelVisualMod_ = next.modWheel;
         dirty = true;
     }
+    const bool learnUiChanged = (snap_.isLearningCc != next.isLearningCc
+                                 || snap_.learningParamName != next.learningParamName);
     snap_ = next;
     if (dirty) {
         repaint();
+    }
+    if (learnUiChanged) {
+        if (auto* parent = getParentComponent()) parent->repaint();
     }
 }
 
@@ -1334,6 +1340,13 @@ void Atc1Panel::openUnisonModelMenu() {
     }
     menu.addSubMenu("Unison Vintage", vintSub);
     menu.addSeparator();
+    const auto uniId = atc1::spec(atc1::ParamId::UnisonAnalog).apvtsId;
+    const bool uniLearning = processor_.midiCc().isLearning(uniId);
+    const int uniAssigned = processor_.midiCc().assignment(uniId);
+    menu.addItem(41, uniLearning ? "Cancel MIDI Learn" : "MIDI Learn", true, uniLearning);
+    if (uniAssigned >= 0) {
+        menu.addItem(42, "MIDI Unlearn (CC " + juce::String(uniAssigned) + ")");
+    }
     menu.addItem(40, "Lock / MIDI CC...");
 
     juce::Component::SafePointer<Atc1Panel> safe(this);
@@ -1341,7 +1354,7 @@ void Atc1Panel::openUnisonModelMenu() {
         juce::PopupMenu::Options()
             .withTargetScreenArea(logicalToScreenRect(analogBtnRect_))
             .withDeletionCheck(*this),
-        [safe](int res) {
+        [safe, uniId](int res) {
             if (safe == nullptr || res <= 0) return;
             if (res == 10) { safe->applyDiscreteEditorParam(atc1::ParamId::UnisonAnalog, 1); return; }
             if (res == 11) { safe->applyDiscreteEditorParam(atc1::ParamId::UnisonAnalog, 2); return; }
@@ -1358,8 +1371,27 @@ void Atc1Panel::openUnisonModelMenu() {
                 safe->refreshSnapshot();
                 return;
             }
+            if (res == 41) {
+                if (safe->processor_.midiCc().isLearning(uniId)) {
+                    safe->processor_.midiCc().cancelLearn();
+                    safe->refreshSnapshot(true);
+                    return;
+                }
+                safe->processor_.midiCc().startLearn(uniId, safe.getComponent());
+                safe->refreshSnapshot(true);
+                return;
+            }
+            if (res == 42) {
+                if (safe->processor_.midiCc().assignment(uniId) != -1) {
+                    safe->processor_.midiCc().assignCc(uniId, -1);
+                    safe->processor_.updateHostDisplay(
+                        juce::AudioProcessor::ChangeDetails{}.withNonParameterStateChanged(true));
+                    safe->refreshSnapshot(true);
+                }
+                return;
+            }
             if (res == 40) {
-                safe->openUnifiedMenu(atc1::spec(atc1::ParamId::UnisonAnalog).apvtsId, safe->analogBtnRect_);
+                safe->openUnifiedMenu(uniId, safe->analogBtnRect_);
             }
         });
 }
@@ -2626,6 +2658,11 @@ bool Atc1Panel::keyPressed(const juce::KeyPress& key) {
                 return true;
             }
             setPatchBrowserVisible(false);
+            return true;
+        }
+        if (processor_.midiCc().isLearning()) {
+            processor_.midiCc().cancelLearn();
+            refreshSnapshot(true);
             return true;
         }
         releaseAllPerformanceInputs();

@@ -64,6 +64,7 @@ public:
         bool midiLedLit = false;
         bool isLearningCc = false;
         juce::String learningParamId;
+        juce::String learningParamName;
         bool editorExpanded = true;
         uint32_t stateRevision = 0;
         uint32_t ccRevision = 0;

@@ -940,17 +940,66 @@ void runAllUiInvariants(const juce::File& tempStorage) {
         // Incoming CC moves effective value & remapping avoids double-triggering.
         proc.midiCc().assignCc("vcf_cutoff", -1); // Explicitly Unassigned
         proc.midiCc().startLearn("vcf_res");
+        check(proc.midiCc().isLearning("vcf_res")
+              && proc.midiCc().learningDisplayName() == "VCF Resonance"
+              && proc.getUiSnapshot().learningParamName == "VCF Resonance",
+              "MIDI Learn arms vcf_res with friendly display name in UiSnapshot");
         {
+            // Channel mode messages (CC 120/121/123) must NOT hijack armed MIDI Learn AND must still execute Panic/AllNotesOff!
+            juce::MidiBuffer holdNote;
+            holdNote.addEvent(juce::MidiMessage::noteOn(1, 60, juce::uint8(100)), 0);
+            pumpAudio(proc, 1, 256, &holdNote);
+            check(isBitSet(60, proc.heldNotesLo(), proc.heldNotesHi()), "Note 60 held while MIDI Learn is armed");
+
+            juce::MidiBuffer modeCcs;
+            modeCcs.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 0);
+            modeCcs.addEvent(juce::MidiMessage::controllerEvent(1, 123, 0), 4);
+            modeCcs.addEvent(juce::MidiMessage::controllerEvent(1, 120, 0), 8);
+            pumpAudio(proc, 1, 256, &modeCcs);
+            check(proc.midiCc().isLearning("vcf_res") && proc.heldNotesLo() == 0 && proc.heldNotesHi() == 0,
+                  "CC 120/121/123 execute panic/all-notes-off without hijacking armed MIDI Learn");
+
             juce::MidiBuffer ccMidi;
             ccMidi.addEvent(juce::MidiMessage::controllerEvent(1, 105, 90), 0);
             pumpAudio(proc, 1, 256, &ccMidi);
         }
-        check(proc.midiCc().assignment("vcf_res") == 105, "Wiggle-to-Learn binds CC 105 to vcf_res");
+        check(!proc.midiCc().isLearning() && proc.midiCc().assignment("vcf_res") == 105,
+              "MIDI Learn binds CC 105 to vcf_res");
+        check(proc.midiCc().flushHostNotification() && !proc.midiCc().flushHostNotification(),
+              "flushHostNotification() fires once after MIDI Learn capture");
         check(proc.midiCc().assignment("vcf_cutoff") == -1, "Explicitly Unassigned vcf_cutoff stays unassigned");
         check(proc.getUiSnapshot().paramValue(atc1::ParamId::VcfCutoff) == 93,
               "Remapped CC 105 does NOT double-trigger vcf_cutoff");
         check(proc.getUiSnapshot().paramValue(atc1::ParamId::VcfResonance) == 90,
               "Remapped CC 105 visibly updates vcf_res effective value in UiSnapshot");
+
+        // MIDI Learn also captures CC 64 and MIDI Unlearn restores APVTS value.
+        {
+            const int prevTrack = proc.getUiSnapshot().paramValue(atc1::ParamId::VcfKeytrack);
+            proc.midiCc().startLearn("vcf_track");
+            juce::MidiBuffer cc64Midi;
+            cc64Midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 111), 0);
+            pumpAudio(proc, 1, 256, &cc64Midi);
+            check(!proc.midiCc().isLearning() && proc.midiCc().assignment("vcf_track") == 64
+                  && proc.getUiSnapshot().paramValue(atc1::ParamId::VcfKeytrack) == 111
+                  && proc.midiCc().flushHostNotification(),
+                  "MIDI Learn captures and immediately applies CC 64 with host notification");
+            proc.midiCc().assignCc("vcf_track", -1);
+            pumpAudio(proc, 1, 256);
+            check(proc.midiCc().assignment("vcf_track") == -1
+                  && proc.getUiSnapshot().paramValue(atc1::ParamId::VcfKeytrack) == prevTrack,
+                  "MIDI Unlearn clears CC 64 binding and restores APVTS value");
+
+            // Editor-anchored MIDI Learn banner attaches to OpenAMAtc1Editor and Escape cancels cleanly.
+            const int kidsBefore = ed->getNumChildComponents();
+            proc.midiCc().startLearn("vcf_track", &panel);
+            check(proc.midiCc().isLearning("vcf_track") && ed->getNumChildComponents() == kidsBefore + 1,
+                  "MIDI Learn banner attaches to OpenAMAtc1Editor from Atc1Panel anchor");
+            check(panel.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey))
+                  && !proc.midiCc().isLearning()
+                  && ed->getNumChildComponents() == kidsBefore,
+                  "Escape cancels MIDI Learn and detaches banner cleanly");
+        }
 
         // Clicking a MIDI-CC-overridden knob must NOT snap back to the stale APVTS value!
         {

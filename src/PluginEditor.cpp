@@ -96,8 +96,16 @@ void OpenAMAtc1Editor::paint(juce::Graphics& g) {
     g.fillRect(footer);
     g.setColour(juce::Colour(atc1ui::kColSeamLight));
     g.fillRect(footer.getX(), footer.getY(), footer.getWidth(), 1);
-    g.setColour(juce::Colour(atc1ui::kColInkDim));
     g.setFont(atc1ui::fontMono(11.0f));
+    if (processor_.midiCc().isLearning()) {
+        const auto learnName = processor_.midiCc().learningDisplayName();
+        const auto display = learnName.isNotEmpty() ? learnName : juce::String("Parameter");
+        g.setColour(juce::Colour(atc1ui::kColLedCore));
+        g.drawText("MIDI LEARN: " + display + " - move any MIDI CC (Esc to cancel)",
+                   footer.reduced(8, 1).withTrimmedRight(80),
+                   juce::Justification::centredLeft, true);
+    }
+    g.setColour(juce::Colour(atc1ui::kColInkDim));
     g.drawText("v" JucePlugin_VersionString,
                footer.reduced(8, 1).withTrimmedRight(18),
                juce::Justification::centredRight, false);
